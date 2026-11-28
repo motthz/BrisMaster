@@ -14,6 +14,7 @@ pub mod pips;
 pub mod nn;
 pub mod layout;
 pub mod screen;
+pub mod zones;
 #[cfg(test)]
 pub(crate) mod synth;
 #[cfg(test)]
@@ -275,6 +276,17 @@ fn place_table(scene: &mut Scene) {
                 let c = center(v);
                 let d = |p: [f32; 2]| (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2);
                 let mine_is_nearer = d(m) < d(o);
+                let nearest = if mine_is_nearer { m } else { o };
+                let width = v.at[2] - v.at[0];
+                let height = v.at[3] - v.at[1];
+                // Le posizioni apprese valgono solo vicino alle caselle. Un altro tavolo alla
+                // stessa risoluzione può avere una carta lontana da entrambe.
+                if width <= 0.0 || height <= 0.0
+                    || ((nearest[0] - c[0]) / width).powi(2)
+                        + ((nearest[1] - c[1]) / height).powi(2) > 1.0
+                {
+                    return;
+                }
                 if mine_is_nearer && scene.opp_slot.is_some() {
                     scene.my_slot = scene.opp_slot.take();
                 } else if !mine_is_nearer && scene.my_slot.is_some() {
@@ -867,10 +879,14 @@ pub trait Located {
     /// Tutte le carte visibili, inseguite singolarmente fra i riconoscimenti.
     fn spots(&self) -> Vec<[f32; 4]>;
     fn refine_native(&mut self, _img: &Img) {}
+    fn apply_zones(&mut self, _area: screen::Area, _geom: capture::Geom) {}
 
 }
 
 impl Located for Scene {
+    fn apply_zones(&mut self, area: screen::Area, geom: capture::Geom) {
+        zones::apply(self, area, geom);
+    }
     fn spots(&self) -> Vec<[f32; 4]> {
         self.hand
             .iter()
@@ -1182,7 +1198,10 @@ impl<S: Located + Send + Clone + 'static> Reader<S> {
                                     .unwrap_or_default();
                                 Reading::Error(format!("errore interno ({why})"))
                             }
-                            Ok(Some(s)) => {
+                            Ok(Some(mut s)) => {
+                                if let Some((geom, area)) = at {
+                                    s.apply_zones(area, geom);
+                                }
                                 // Le carte sono su questo monitor: la mosca va qui, e da qui si
                                 // insegue la zona delle carte nelle catture che seguono.
                                 let mut sp = found.lock().unwrap_or_else(|e| e.into_inner());
@@ -1346,9 +1365,8 @@ pub fn place_on_desktop(at: [f32; 4], g: capture::Geom, area: screen::Area) -> [
 }
 
 /// Le schermate in attesa di analisi: si tiene una schermata quando è cambiata rispetto all'ultima
-/// tenuta (o ogni tanto anche se non cambia). Se l'analisi resta indietro, si scartano le schermate
-/// più simili a quella prima, mai l'ultima: uno stato breve (una presa che resta in tavola un
-/// attimo) non si perde.
+/// tenuta (o ogni tanto anche se non cambia). Se l'analisi resta indietro, si scartano prima
+/// le schermate che differiscono poco da una vicina nella coda.
 pub struct Frames<T = ()> {
     /// Schermata, impronta, dato attaccato, quando è stata catturata e se era cambiata.
     frames: std::collections::VecDeque<(Img, Vec<u8>, T, std::time::Instant, bool)>,
@@ -1409,14 +1427,22 @@ impl<T> Frames<T> {
             return false;
         }
         if self.frames.len() >= FRAMES {
-            // Si scarta una schermata di passaggio (rimasta sullo schermo meno delle altre: un
-            // momento di un'animazione), la più simile a quella prima; mai l'ultima, e mai uno
-            // stato rimasto fermo (la carta giocata in tavola).
+            // Il primo e l'ultimo fotogramma restano in coda. Tra quelli intermedi, si
+            // privilegiano i cambiamenti locali e, a parità, le schermate durate più a lungo.
             let lasted = |i: usize| self.frames[i + 1].3.duration_since(self.frames[i].3);
             let drop = (1..self.frames.len() - 1)
                 .min_by(|&a, &b| {
                     let d = |i: usize| difference(&self.frames[i - 1].1, &self.frames[i].1);
-                    lasted(a).cmp(&lasted(b)).then(d(a).total_cmp(&d(b)))
+                    // Un fotogramma senza cambiamenti significativi rispetto a uno dei due
+                    // vicini è il primo da scartare, anche se è rimasto visibile più a lungo.
+                    let distinct = |i: usize| {
+                        let current = &self.frames[i].1;
+                        changed_cells(&self.frames[i - 1].1, current) >= 2
+                            && changed_cells(current, &self.frames[i + 1].1) >= 2
+                    };
+                    distinct(a).cmp(&distinct(b))
+                        .then(lasted(a).cmp(&lasted(b)))
+                        .then(d(a).total_cmp(&d(b)))
                 })
                 .unwrap_or(0);
             self.frames.remove(drop);
@@ -1755,6 +1781,45 @@ mod tests {
     }
 
     #[test]
+    fn learned_slots_do_not_move_a_card_from_a_distant_table() {
+        forget_focus();
+        let card = |x: f32, y: f32| {
+            let mut view = CardView::new(Img::new(1, 1), [0.0, 1.0], [0.0; 40]);
+            view.at = [x - 0.035, y - 0.07, x + 0.035, y + 0.07];
+            view
+        };
+
+        // Impara il tavolo A e controlla che una carta vicina venga ancora riassegnata.
+        let pair = Scene {
+            opp_slot: Some(card(0.30, 0.35)),
+            my_slot: Some(card(0.40, 0.55)),
+            ..Scene::default()
+        };
+        for _ in 0..5 {
+            place_table(&mut pair.clone());
+        }
+        let mut near = Scene {
+            opp_slot: Some(card(0.40, 0.55)),
+            ..Scene::default()
+        };
+        place_table(&mut near);
+        assert!(near.opp_slot.is_none() && near.my_slot.is_some());
+
+        // Tavolo B alla stessa risoluzione: la carta più a destra è dell'avversario.
+        let mut distant = Scene {
+            opp_slot: Some(card(0.70, 0.39)),
+            ..Scene::default()
+        };
+        place_table(&mut distant);
+        assert!(distant.opp_slot.is_some() && distant.my_slot.is_none());
+
+        // Tornando al tavolo A, il campione lontano non ha modificato le posizioni.
+        let mut back = Scene { opp_slot: Some(card(0.40, 0.55)), ..Scene::default() };
+        place_table(&mut back);
+        assert!(back.opp_slot.is_none() && back.my_slot.is_some());
+    }
+
+    #[test]
     fn capture_error_is_delivered_without_a_frame() {
         let queue = (Mutex::new(Frames::<()>::new(std::time::Duration::from_millis(350))), Condvar::new());
         let (tx, rx) = channel();
@@ -1838,6 +1903,49 @@ mod tests {
             seen.push(i.px[0][0]);
         }
         assert!(seen.contains(&200), "stato breve perso: {seen:?}");
+    }
+
+    #[test]
+    fn unique_card_frame_survives_a_full_queue() {
+        use synth::{table, Deal, Look};
+
+        let images: Vec<_> = [7, 14, 21, 26, 32]
+            .map(|card| reference::card_image(0, card))
+            .into_iter()
+            .collect();
+        let board = |opponent: bool| table(&Deal {
+            hand: images[..3].iter().collect(),
+            opp: opponent.then_some(&images[3]),
+            mine: None,
+            trump: Some(&images[4]),
+            deck: true,
+        }, &Look::default());
+        let empty = board(false);
+        let played = board(true);
+
+        let start = std::time::Instant::now();
+        let mut queue = Frames::new(std::time::Duration::from_millis(500));
+        for (id, millis) in [0, 16, 32, 96, 160, 224, 288, 352, 416].into_iter().enumerate() {
+            let mut frame = if id == 1 { played.clone() } else { empty.clone() };
+            if id % 2 == 1 && id != 1 {
+                for rgb in &mut frame.px {
+                    *rgb = rgb.map(|channel| channel.saturating_add(4));
+                }
+            }
+            let timestamp = start + std::time::Duration::from_millis(millis);
+            assert!(queue.offer_with(frame, id, timestamp), "fotogramma {id} non ammesso");
+        }
+
+        let mut card_frame = None;
+        while let Some((frame, id)) = queue.next_with() {
+            if id == 1 {
+                card_frame = Some(frame);
+            }
+        }
+        let frame = card_frame.expect("la coda ha espulso l'unico fotogramma con la carta");
+        forget_focus();
+        let scene = read(&frame);
+        assert!(scene.opp_slot.iter().chain(&scene.my_slot).any(|view| best(view) == 26));
     }
 
     #[test]

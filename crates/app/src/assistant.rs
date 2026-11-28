@@ -427,6 +427,7 @@ struct Vision {
     sightings: Sightings,
     /// Scelta del monitor e dell'area del tavolo, e diagnosi.
     picker: crate::vision::screen::AreaPicker,
+    zones: crate::vision::zones::Editor,
     /// L'ultima lettura non ha trovato il tavolo.
     lost: bool,
     /// Le carte decise dall'utente (scritte o confermate), con le prese fatte fino a quel momento
@@ -1074,7 +1075,7 @@ impl Assistant {
         let placement = reader.placement(self.vision.frame_id);
         let monitor = placement.monitor;
         if self.screen_is_behind() {
-            return psyfly::Sight { monitor, hand: Vec::new(), guide: psyfly::Guide::Hidden, context:(0,self.generation), played_card:None };
+            return psyfly::Sight { monitor, hand: Vec::new(), table_roles: [None; 3], guide: psyfly::Guide::Hidden, context:(0,self.generation), played_card:None };
         }
         // Le carte lette ma non più sullo schermo (sparite, coperte, schermo cambiato) non si
         // segnano: la mosca aspetta la prossima lettura invece di indicare un posto vuoto.
@@ -1083,6 +1084,7 @@ impl Assistant {
             return psyfly::Sight {
                 monitor,
                 hand: Vec::new(),
+                table_roles: [None; 3],
                 guide: psyfly::Guide::Hidden,
                 context: (0, self.generation),
                 played_card: self.history.last().and_then(|(before, _, _, auto)| {
@@ -1119,9 +1121,14 @@ impl Assistant {
             }
             _ => psyfly::Guide::Waiting,
         };
+        let table_roles = scene.map_or([None; 3], |scene| {
+            [&scene.trump, &scene.my_slot, &scene.opp_slot]
+                .map(|role| role.as_ref().and_then(|card| placement.on_desktop(card.at)))
+        });
         psyfly::Sight {
             monitor,
             hand,
+            table_roles,
             guide,
             context: (0, self.generation),
             played_card: self.history.last().and_then(|(before, _, _, auto)| {
@@ -1284,7 +1291,7 @@ impl Assistant {
                 }
                 if self.vision.confirm_age.1 >= AUTO_ACCEPT || self.confirm_steady() {
                     self.vision.confirm_age = (None, 0);
-                    self.auto_accept();
+                    self.auto_accept(scene);
                 }
             }
             None => self.vision.confirm_age = (None, 0),
@@ -2185,6 +2192,10 @@ impl Assistant {
         // (E la briscola non è più al suo posto: con una carta della mano non letta le carte
         // sembrano meno di tre anche col mazzo ancora pieno.)
         let trump_shown = scene.trump.as_ref().and_then(sure) == Some(trump);
+        // Una mano parziale e la briscola coperta non provano che il tallone sia finito.
+        if each < 3 && pos.deck_len > 2 && !trump_shown {
+            return false;
+        }
         let exhausted = each < 3 && pos.deck_len > 0 && !trump_shown;
         let unchanged_hand = new.is_empty() && missing.len() <= 1 && !exhausted;
         let endgame_reply = pos.deck_len == 0 && pos.step() == Step::OppMove && pos.table.is_some()
@@ -2302,6 +2313,7 @@ impl Assistant {
             self.pos = p;
         }
         self.vision.gap = false;
+        self.vision.sightings.resume_from(self.pos.hand);
         self.changed();
         self.vision.last = None;
         self.vision.status = format!(
@@ -2466,6 +2478,10 @@ impl Assistant {
         let led = pos.table.is_some() && pos.step() == Step::OppMove;
         let each = hand.len() as u8;
         let trump_shown = scene.trump.as_ref().and_then(|v| v.best(CardSet::FULL)).is_some_and(|b| b.0 == trump && b.1 >= AUTO_MARGIN);
+        // Una mano parziale e la briscola coperta non provano che il tallone sia finito.
+        if each < 3 && pos.deck_len > 2 && !trump_shown {
+            return false;
+        }
         let exhausted = each < 3 && pos.deck_len > 0 && !trump_shown;
         let done = if exhausted || pos.deck_len == 0 {
             (20 - each).saturating_sub(pos.tricks)
@@ -2505,19 +2521,8 @@ impl Assistant {
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         self.pos = p;
         self.vision.gap = false;
-        // Quello che si era visto in tavola prima non vale più per le prese nuove.
-        let s = &mut self.vision.sightings;
-        for c in 0..40usize {
-            s.table[c] = Sighting::default();
-            s.opponents[c] = Sighting::default();
-            s.lone_mine[c] = Sighting::default();
-            s.my_side[c] = Sighting::default();
-            s.their_side[c] = Sighting::default();
-            if !p.hand.contains(c as Card) {
-                s.hand[c] = Sighting::default();
-            }
-        }
-        self.vision.guessed_leader = Some(s.frame);
+        self.vision.sightings.resume_from(p.hand);
+        self.vision.guessed_leader = Some(self.vision.sightings.frame);
         self.changed();
         self.vision.last = None;
         self.vision.status = format!(
@@ -2552,6 +2557,38 @@ impl Assistant {
     /// dov'è cosa (succede con la mano a ventaglio coperta da una scritta e il tavolo vuoto): la
     /// briscola è quella, e le altre carte fuori dalla mano sono in mano.
     fn fix_layout(&self, scene: &Scene) -> Option<Scene> {
+        // Dopo un'apertura già registrata, le due caselle possono
+        // invertirsi durante l'animazione. La mano rimasta deve tornare per intero.
+        let certain = |view: &CardView| {
+            if view.partial || view.recovered_outline {
+                return None;
+            }
+            view.best(CardSet::FULL).filter(|&(_, margin)| margin >= AUTO_MARGIN).map(|(card, _)| card)
+        };
+        if !self.vision.gap {
+            if let (Some(lead), Some(in_opp_slot), Some(in_my_slot)) = (
+                self.pos.table,
+                scene.opp_slot.as_ref().and_then(certain),
+                scene.my_slot.as_ref().and_then(certain),
+            ) {
+                let mut expected = self.pos.hand;
+                let reversed = match self.pos.step() {
+                    Step::MyMove if in_my_slot == lead && expected.contains(in_opp_slot) => {
+                        expected.remove(in_opp_slot);
+                        true
+                    }
+                    Step::OppMove => in_opp_slot == lead && self.pos.allowed().contains(in_my_slot),
+                    _ => false,
+                };
+                if reversed && scene.hand.len() == expected.len() as usize
+                    && scene.hand.iter().map(certain).collect::<Option<CardSet>>() == Some(expected)
+                {
+                    let mut fixed = scene.clone();
+                    std::mem::swap(&mut fixed.my_slot, &mut fixed.opp_slot);
+                    return Some(fixed);
+                }
+            }
+        }
         // Con lo zoom alto la carta giocata può essere scambiata per una seconda
         // riga della mano. Conta il movimento rispetto alle letture precedenti:
         // una sola carta sale, le altre restano dove stavano.
@@ -3037,7 +3074,7 @@ impl Assistant {
     }
 
     /// Accetta da sola la carta proposta (senza impararne l'immagine: non è confermata).
-    fn auto_accept(&mut self) {
+    fn auto_accept(&mut self, scene: &Scene) {
         let Some(c) = self.vision.confirm.take() else { return };
         // Solo la briscola, che resta ferma sotto gli occhi per tutta la partita: una carta
         // giocata o pescata letta senza sicurezza non entra mai da sola. Se nessuno la conferma,
@@ -3063,7 +3100,11 @@ impl Assistant {
             return;
         }
         self.vision.auto = true;
-        if c.step == self.pos.step() {
+        // Alla scadenza, una lettura più recente può aver smentito la proposta.
+        // La prossima lettura stabile riformula la briscola.
+        let still_visible = scene.trump.as_ref().and_then(|v| v.best(CardSet::FULL))
+            .is_some_and(|(card, _)| card == c.card);
+        if c.step == self.pos.step() && still_visible {
             self.enter(c.card);
         }
         self.vision.auto = false;
@@ -3186,6 +3227,7 @@ impl Assistant {
             scene.trump.iter().chain(&scene.opp_slot).chain(&scene.my_slot).chain(&scene.hand).collect::<Vec<_>>()
         }).unwrap_or_default();
         self.vision.picker.controls(ui, last, &summary, &self.vision.memory, &cards);
+        self.vision.zones.controls(ui);
         let ctx = ui.ctx().clone();
         if let Some(c) = &mut self.vision.confirm {
             let tex = c.texture.get_or_insert_with(|| {
@@ -4212,6 +4254,21 @@ struct Sightings {
 const SIGHT_MARGIN: f32 = 0.8;
 
 impl Sightings {
+    /// Dopo una ripartenza gli avvistamenti del tavolo appartengono alle
+    /// prese passate. Conserva le letture delle carte ancora in mano.
+    fn resume_from(&mut self, hand: CardSet) {
+        self.table.fill(Sighting::default());
+        self.opponents.fill(Sighting::default());
+        self.lone_mine.fill(Sighting::default());
+        self.my_side.fill(Sighting::default());
+        self.their_side.fill(Sighting::default());
+        for (card, sighting) in self.hand.iter_mut().enumerate() {
+            if !hand.contains(card as Card) {
+                *sighting = Sighting::default();
+            }
+        }
+    }
+
     fn update(&mut self, scene: &Scene) {
         if self.hand.is_empty() {
             self.hand = vec![Sighting::default(); 40];
@@ -5430,6 +5487,71 @@ mod tests {
     }
 
     #[test]
+    fn swaps_table_roles_only_when_the_known_lead_and_remaining_hand_agree() {
+        let mut a = Assistant::default();
+        a.rec.off = true;
+        assert!(a.enter(0));
+        a.set_first(OPP);
+        for card in [10, 20, 30, 13] { assert!(a.enter(card)); }
+        let mut scene = Scene {
+            opp_slot: Some(seen(10, 4.0)),
+            my_slot: Some(seen(13, 4.0)),
+            hand: vec![seen(20, 4.0), seen(30, 4.0)],
+            ..Default::default()
+        };
+        let fixed = a.fix_layout(&scene).expect("ruoli invertiti");
+        assert_eq!(fixed.my_slot.unwrap().best(CardSet::FULL).unwrap().0, 10);
+        assert_eq!(fixed.opp_slot.unwrap().best(CardSet::FULL).unwrap().0, 13);
+        scene.hand[0] = seen(10, 4.0);
+        assert!(a.fix_layout(&scene).is_none());
+        scene.hand[0] = seen(20, 4.0);
+        a.vision.gap = true;
+        assert!(a.fix_layout(&scene).is_none());
+    }
+
+    #[test]
+    fn expired_trump_proposal_requires_matching_current_evidence() {
+        let mut a = Assistant::default();
+        a.rec.off = true;
+        let initial = Scene { trump: Some(seen(7, 0.8)), ..Default::default() };
+        let corrected = Scene { trump: Some(seen(8, 4.0)), ..Default::default() };
+        a.sync_trump(&initial);
+        assert_eq!(a.vision.confirm.as_ref().unwrap().card, 7);
+        a.auto_accept(&corrected);
+        assert!(a.pos.trump_card.is_none());
+        a.sync_trump(&initial);
+        a.auto_accept(&Scene::default());
+        assert!(a.pos.trump_card.is_none());
+        a.sync_trump(&initial);
+        a.auto_accept(&initial);
+        assert_eq!(a.pos.trump_card, Some(7));
+    }
+
+    #[test]
+    fn recovers_opponent_reply_from_swapped_slots_without_reusing_hand_cards() {
+        let mut a = Assistant::default();
+        a.rec.off = true;
+        assert!(a.enter(0));
+        a.set_first(ME);
+        for card in [10, 20, 30, 10] { assert!(a.enter(card)); }
+        let mut scene = Scene {
+            opp_slot: Some(seen(10, 4.0)),
+            my_slot: Some(seen(13, 4.0)),
+            hand: vec![seen(20, 4.0), seen(30, 4.0)],
+            ..Default::default()
+        };
+        let fixed = a.fix_layout(&scene).expect("risposta nella casella sbagliata");
+        assert_eq!(fixed.opp_slot.unwrap().best(CardSet::FULL).unwrap().0, 13);
+        assert_eq!(fixed.my_slot.unwrap().best(CardSet::FULL).unwrap().0, 10);
+        scene.my_slot = Some(seen(20, 4.0));
+        assert!(a.fix_layout(&scene).is_none());
+        scene.my_slot = Some(seen(0, 4.0));
+        let fixed = a.fix_layout(&scene).expect("briscola ripristinata");
+        assert!(fixed.my_slot.is_none());
+        assert_eq!(fixed.trump.unwrap().best(CardSet::FULL).unwrap().0, 0);
+    }
+
+    #[test]
     fn moving_a_card_up_is_a_play_not_a_second_hand_row() {
         let mut a = manual_turn();
         let mut initial = Scene { hand: [10, 20, 30].map(|c| seen(c, 4.0)).to_vec(), ..Default::default() };
@@ -5672,6 +5794,10 @@ mod tests {
         let mut a = manual_turn();
         assert!(a.enter(10));
         a.vision.gap = true;
+        let old_reply = Scene { opp_slot: Some(seen(12, 8.0)), ..Default::default() };
+        a.vision.sightings.update(&old_reply);
+        a.vision.sightings.update(&old_reply);
+        assert!(a.vision.sightings.opp_sight(12).sure());
         a.vision.sightings.full_hands = vec![(1, vec![20, 11]), (2, vec![20, 11])];
         a.vision.sightings.frame = 2;
         let scene = Scene {
@@ -5689,6 +5815,12 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(plays, vec![(1, record::who(ME), 10), (2, record::who(ME), 30)]);
+        assert_eq!(a.vision.sightings.next_opp_play(&a.pos, &scene), None);
+
+        let fresh_reply = Scene { opp_slot: Some(seen(13, 8.0)), ..Default::default() };
+        a.vision.sightings.update(&fresh_reply);
+        a.vision.sightings.update(&fresh_reply);
+        assert_eq!(a.vision.sightings.next_opp_play(&a.pos, &fresh_reply), Some((13, true)));
     }
 
     #[test]
@@ -6009,6 +6141,11 @@ mod tests {
                     let result = play_on_screen_with_light(seed, 0, *look, k % 2 == 0, false, [1.0; 3], false, true);
                     let (w, delays) = LAST_GAME.with(|l| l.get());
                     wrong += w;
+                    let confirms = result.as_ref().ok().map(|(_, count)| *count);
+                    println!(
+                        "PARTITA siti_possibili {deck_name} {site} seed={seed} completa={} conferme={confirms:?} attribuzioni={w} ritardi={delays}",
+                        result.is_ok(),
+                    );
                     match result {
                         Ok((_, confirms)) => {
                             help += confirms;
@@ -6084,6 +6221,11 @@ mod tests {
                 let (w, delays) = LAST_GAME.with(|l| l.get());
                 wrong += w;
                 late += delays;
+                let confirms = result.as_ref().ok().map(|(_, count)| *count);
+                println!(
+                    "PARTITA tavoli_varianti {name} seed={seed} completa={} conferme={confirms:?} attribuzioni={w} ritardi={delays}",
+                    result.is_ok(),
+                );
                 match result {
                     Ok((_, confirms)) => {
                         help += confirms;
@@ -6101,6 +6243,36 @@ mod tests {
         println!("== VARIANTI: perfette {tot_perfect}/{tot_games}, fallite {tot_failed}, interventi {tot_help}, attribuzioni sbagliate {tot_wrong}");
     }
 
+    #[test]
+    fn reads_opening_trump_under_a_red_back_on_light_felt() {
+        use crate::vision::synth::{table, Bg, Deal, Look};
+        let look = Look { bg: Bg::Felt([205, 200, 185]), shadow: 5.0, ..Look::default() };
+        let cards: Vec<_> = (0..40).map(|id| crate::vision::reference::card_image(2, id)).collect();
+        for seed in [91_000, 91_037] {
+            crate::vision::detect::forget_reading_state();
+            let game = Game::new(&mut SmallRng::seed_from_u64(seed), (seed % 2) as u8);
+            let mut deal = Deal {
+                hand: game.hands[0].iter().map(|id| &cards[id as usize]).collect(),
+                opp: None,
+                mine: None,
+                trump: Some(&cards[game.trump_card as usize]),
+                deck: true,
+            };
+            let memory = Mutex::new(Memory::in_memory());
+            let scene = read_briscola(&table(&deal, &look), &memory).expect("table");
+            assert_eq!(scene.hand.len(), 3);
+            let trump = scene.trump.expect("visible trump");
+            let (card, margin) = trump.best(CardSet::FULL).expect("trump identity");
+            assert_eq!(card, game.trump_card, "seed {seed}");
+            assert!(margin >= AUTO_MARGIN, "seed {seed}: {margin}");
+
+            crate::vision::detect::forget_reading_state();
+            deal.trump = None;
+            let empty = read_briscola(&table(&deal, &look), &memory).expect("table without trump");
+            assert!(empty.trump.is_none(), "seed {seed}: deck without a face-up card");
+        }
+    }
+
     fn play_on_screen_with_light(
         seed: u64, style: usize, look: crate::vision::synth::Look,
         linger: bool, flicker: bool, gain: [f32; 3], gray: bool, allow_recovery: bool,
@@ -6115,6 +6287,11 @@ mod tests {
         // Un tavolo nuovo: niente di quello che l'analisi ricorda dalla partita prima.
         crate::vision::detect::forget_reading_state();
         let mut a = Assistant::default();
+        let hands_off = std::env::var_os("BRIS_SENZA_INTERVENTI").is_some();
+        let calibrated = std::env::var_os("BRIS_TEST_ZONE").is_some();
+        let measure_roles = std::env::var_os("BRIS_TEST_MISURA_RUOLI").is_some();
+        let zones = crate::vision::synth::play_zones(&look);
+        let (mut visible_plays, mut correct_roles, mut reversed_roles) = (0, 0, 0);
         let mut confirms = 0;
         let mut delays = Vec::new();
         a.rec.off = true;
@@ -6150,7 +6327,24 @@ mod tests {
             if let Ok(d) = std::env::var("SALVA") {
                 img.save_png(std::path::Path::new(&format!("{d}/partita_{seed}_{frame:03}.png"))).unwrap();
             }
-            let Some(scene) = read_briscola(&img, &a.vision.memory) else { return Ok(()) };
+            let mut scene = read_briscola(&img, &a.vision.memory);
+            if calibrated {
+                if let Some(scene) = &mut scene {
+                    crate::vision::zones::assign(scene, zones);
+                }
+            }
+            if measure_roles {
+                let best = |card: Option<&CardView>| card.and_then(|card| card.best(CardSet::FULL)).map(|(id, _)| id);
+                let detected = [best(scene.as_ref().and_then(|s| s.my_slot.as_ref())), best(scene.as_ref().and_then(|s| s.opp_slot.as_ref()))];
+                for (index, expected) in [mine, opp].into_iter().enumerate() {
+                    if let Some(expected) = expected {
+                        visible_plays += 1;
+                        correct_roles += usize::from(detected[index] == Some(expected));
+                        reversed_roles += usize::from(detected[index] != Some(expected) && detected[1-index] == Some(expected));
+                    }
+                }
+            }
+            let Some(scene) = scene else { return Ok(()) };
             show(a, &scene);
             if std::env::var_os("BRIS_STRESS_LOG").is_some() {
                 let best = |v: &CardView| v.best(CardSet::FULL).map(|(c, m)| (cards::name(c), m));
@@ -6174,7 +6368,7 @@ mod tests {
             // Quando il programma chiede esplicitamente la briscola non visibile,
             // l'utente può inserirla: si misura anche questo intervento, senza
             // fornire carte vere di nascosto al riconoscitore.
-            if allow_recovery && a.pos.step() == Step::Trump && a.vision.status.starts_with("Non trovo la briscola") {
+            if !hands_off && allow_recovery && a.pos.step() == Step::Trump && a.vision.status.starts_with("Non trovo la briscola") {
                 confirms += 1;
                 println!("seed={seed}; intervento manuale: briscola richiesta dall'app");
                 assert!(a.enter(g.trump_card));
@@ -6182,6 +6376,7 @@ mod tests {
             }
             // L'utente conferma le carte che l'app chiede (se sono giuste).
             for _ in 0..3 {
+                if hands_off { break; }
                 let Some(c) = &a.vision.confirm else { break };
                 let right = match c.step {
                     Step::Trump => Some(g.trump_card),
@@ -6239,7 +6434,7 @@ mod tests {
                     }
                 }
             }
-            if allow_recovery && a.vision.inconsistent && a.vision.confirm.is_none() {
+            if !hands_off && allow_recovery && a.vision.inconsistent && a.vision.confirm.is_none() {
                 let step = a.pos.step();
                 let requested = match step {
                     Step::Draw(_) => {
@@ -6333,6 +6528,9 @@ mod tests {
                 delays.push(error);
             }
         }
+        if measure_roles {
+            println!("RUOLI seed={seed} corrette={correct_roles} invertite={reversed_roles} attese={visible_plays}");
+        }
         let (played, identified) = a.played_coverage();
         println!("seed={seed}; copertura {identified}/{played}; giocate reali={}", g.played.len());
         LAST_GAME.with(|l| l.set((wrong_owner.borrow().len() as u32, delays.len() as u32)));
@@ -6348,6 +6546,25 @@ mod tests {
             return Err(format!("fine partita: {} prese, punti {:?} (veri {:?}), mano {}, mazzo {}",
                 a.pos.tricks, a.pos.points, g.points, a.pos.hand.len(), a.pos.deck_len)
                 + &format!(", briscola {:?} (vera {})", a.pos.trump_card.map(cards::name), cards::name(g.trump_card)));
+        }
+        if hands_off {
+            if a.pos.trump_card != Some(g.trump_card) {
+                return Err("briscola finale errata".into());
+            }
+            let expected = true_plays.borrow();
+            for player in [ME, OPP] {
+                let actual = a.rec.events.iter().filter_map(|event| match event {
+                    Event::Giocata { presa, chi, carta, .. } if *chi == record::who(player) => {
+                        Some((usize::from(*presa), carta.id))
+                    }
+                    _ => None,
+                });
+                let expected = expected[player as usize]
+                    .iter().copied().enumerate().map(|(index, card)| (index + 1, card));
+                if !actual.eq(expected) {
+                    return Err(format!("storico delle giocate errato per {}", record::who(player)));
+                }
+            }
         }
         Ok((a.pos.tricks, confirms))
     }

@@ -1482,8 +1482,8 @@ impl Assistant {
         }
         if self.history.len() != before || !differs {
             self.vision.stall = 0;
-        } else if self.vision.stuck >= BEHIND && (self.catch_up(scene) || self.resume_after_seen_draw(scene)) {
-            // Le letture precedenti o la nuova mano permettono di riallineare la partita.
+        } else if self.vision.stuck >= BEHIND && self.catch_up(scene) {
+            // Indietro rispetto al tavolo: le prese mancanti si sono rigiocate dalle letture passate.
             self.vision.stuck = 0;
             self.vision.stall = 0;
             self.vision.inconsistent = false;
@@ -2444,46 +2444,6 @@ impl Assistant {
         self.vision.behind = None;
         self.vision.last = None;
         self.vision.status = format!("Ero rimasto indietro: ho ripreso {n} giocate dalle letture precedenti");
-    }
-
-    /// La mano piena prova che si è pescato dopo la nostra apertura. Se manca
-    /// una risposta affidabile, conserva il buco e usa la mano che si vede.
-    fn resume_after_seen_draw(&mut self, scene: &Scene) -> bool {
-        let pos = self.pos;
-        let Some(lead) = pos.table else { return false };
-        if pos.step() != Step::OppMove || pos.deck_len <= 2 || pos.hand.len() != 2
-            || scene.hand.len() != 3 || scene.opp_slot.is_some() || scene.my_slot.is_some()
-        {
-            return false;
-        }
-        let Some(hand) = scene.hand.iter().map(|view| {
-            view.best(CardSet::FULL)
-                .filter(|&(_, margin)| !view.partial && !view.recovered_outline && margin >= AUTO_MARGIN)
-                .map(|(card, _)| card)
-        }).collect::<Option<CardSet>>() else { return false };
-        let Some(draw) = hand.minus(pos.hand).iter().next() else { return false };
-        if hand.len() != 3 || pos.hand.minus(hand) != CardSet::EMPTY || !pos.unseen().contains(draw) {
-            return false;
-        }
-
-        let sights = &self.vision.sightings;
-        let [.., (first, a), (middle, b), (last, c)] = sights.full_hands.as_slice() else { return false };
-        let same_hand = |cards: &[Card]| cards.len() == 3 && cards.iter().copied().collect::<CardSet>() == hand;
-        if *last != sights.frame || *middle + 1 != *last || *first + 1 != *middle
-            || ![a, b, c].into_iter().all(|cards| same_hand(cards))
-        {
-            return false;
-        }
-        let opening = &sights.table[lead as usize];
-        if opening.count == 0 || sights.hand[draw as usize].first <= opening.first
-            || sights.glimpsed(draw)
-            || pos.allowed().iter().any(|card| {
-                sights.hand[card as usize].count == 0 && sights.replayable_opp(card)
-            })
-        {
-            return false;
-        }
-        self.restart_empty(&hand.to_vec(), scene)
     }
 
     /// Ripartenza a tavolo vuoto: le mie carte sono quelle che si vedono, le prese passate si
@@ -5975,61 +5935,6 @@ mod tests {
         assert_eq!(a.played_coverage(), (40, 1));
         a.reset();
         assert_eq!(a.played_coverage(), (0, 0));
-    }
-
-    #[test]
-    fn stable_draw_resumes_after_an_uncertain_opponent_reply() {
-        let mut a = manual_turn();
-        assert!(a.enter(10));
-        let opening = Scene { my_slot: Some(seen(10, 4.0)), ..Default::default() };
-        let doubtful = Scene {
-            opp_slot: Some(seen(12, 0.9)),
-            ..opening.clone()
-        };
-        a.vision.sightings.update(&opening);
-        a.vision.sightings.update(&doubtful);
-        let mut hand = Scene {
-            hand: [20, 30, 31].map(|c| seen(c, 4.0)).to_vec(),
-            ..Default::default()
-        };
-        let events = a.rec.events.len();
-        for i in 0..3 {
-            hand.hand.rotate_left(1);
-            a.vision.sightings.update(&hand);
-            assert_eq!(a.resume_after_seen_draw(&hand), i == 2);
-        }
-        assert_eq!(a.pos.hand.to_vec(), [20, 30, 31]);
-        assert_eq!(a.pos.tricks, 1);
-        assert_eq!(a.pos.deck_len, 32);
-        assert_eq!(a.pos.points, [0, 0]);
-        assert_eq!(a.vision.gaps.len(), 1);
-        assert!(!a.pos.played.contains(12));
-        assert_eq!(a.rec.events.len(), events);
-        a.undo();
-        assert_eq!(a.pos.table, Some(10));
-        assert_eq!(a.pos.hand.to_vec(), [20, 30]);
-    }
-
-    #[test]
-    fn stable_draw_leaves_a_verified_reply_available_for_recovery() {
-        let mut a = manual_turn();
-        assert!(a.enter(10));
-        let played = Scene {
-            my_slot: Some(seen(10, 4.0)),
-            opp_slot: Some(seen(12, 4.0)),
-            ..Default::default()
-        };
-        a.vision.sightings.update(&played);
-        let hand = Scene {
-            hand: [20, 30, 31].map(|c| seen(c, 4.0)).to_vec(),
-            ..Default::default()
-        };
-        for _ in 0..3 {
-            a.vision.sightings.update(&hand);
-            assert!(!a.resume_after_seen_draw(&hand));
-        }
-        assert_eq!(a.pos.tricks, 0);
-        assert!(a.vision.gaps.is_empty());
     }
 
     #[test]

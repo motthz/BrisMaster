@@ -1391,11 +1391,15 @@ impl Assistant {
             let s = &self.vision.sightings;
             let now_sure = match c.0 {
                 Step::Draw(_) => s.hand[c.1 as usize].sure(),
-                Step::OppMove => s.opp_sight(c.1).sure(),
+                Step::OppMove => s.opp_sight(c.1).sure()
+                    || s.confirmed_replacement(&self.pos, scene, c.1),
                 Step::MyMove => s.on_table(c.1),
                 _ => false,
             };
             if now_sure && !self.vision.doubts.contains(&c) && c.0 == self.pos.step() {
+                if c.0 == Step::OppMove && !s.opp_sight(c.1).sure() {
+                    self.vision.sightings.discard_table_read(c.1);
+                }
                 self.vision.confirm = None;
             }
         }
@@ -1643,9 +1647,7 @@ impl Assistant {
             self.undo_entries();
         }
         let s = &mut self.vision.sightings;
-        for list in [&mut s.table, &mut s.opponents, &mut s.lone_mine, &mut s.my_side, &mut s.their_side] {
-            list[x as usize] = Sighting::default();
-        }
+        s.discard_table_read(x);
         self.vision.last = None;
         self.vision.auto = true;
         let ok = self.enter(y);
@@ -2431,7 +2433,7 @@ impl Assistant {
                 // Una carta vista in tavola che non è mai stata mia: quella comparsa prima.
                 Step::OppMove => (0..40u8)
                     .filter(|&c| allowed.contains(c) && !target.contains(c) && !p.hand.contains(c) && s.hand[c as usize].count == 0)
-                    .filter(|&c| s.on_table(c))
+                    .filter(|&c| s.replayable_opp(c))
                     .min_by_key(|&c| (Some(c) == t && p.hand.len() > target.len() as u32, seen(&s.table[c as usize]))),
                 _ => None,
             };
@@ -3115,10 +3117,10 @@ impl Assistant {
     fn steady(&self, step: Step, card: Card) -> bool {
         let s = &self.vision.sightings;
         match step {
-            Step::Draw(_) => s.hand.get(card as usize).is_some_and(|h| h.count >= 6 && h.margin >= 0.8 && h.last == s.frame),
+            Step::Draw(_) => s.hand.get(card as usize).is_some_and(|h| h.stable_at(s.frame, 6, 0.8)),
             Step::OppMove => {
                 let o = s.opp_sight(card);
-                o.count >= 4 && o.margin >= 1.0 && o.last == s.frame
+                o.stable_at(s.frame, 4, 1.0)
             }
             // Una mia carta sparita dalla mano da tre letture, con le altre lette con sicurezza e
             // proprio quelle che la partita dice: l'ho giocata (il sito la fa volare in tavola).
@@ -4192,6 +4194,8 @@ struct Sighting {
     first: u64,
     last: u64,
     margin: f32,
+    consecutive: u32,
+    consecutive_margin: f32,
 }
 
 impl Sighting {
@@ -4200,8 +4204,19 @@ impl Sighting {
             self.first = frame;
         }
         self.count += 1;
+        if self.consecutive == 0 || self.last.saturating_add(1) < frame {
+            self.consecutive = 1;
+            self.consecutive_margin = margin;
+        } else {
+            self.consecutive += u32::from(self.last != frame);
+            self.consecutive_margin = self.consecutive_margin.max(margin);
+        }
         self.last = frame;
         self.margin = self.margin.max(margin);
+    }
+
+    fn stable_at(&self, frame: u64, count: u32, margin: f32) -> bool {
+        self.last == frame && self.consecutive >= count && self.consecutive_margin >= margin
     }
 
     /// Vista abbastanza da crederci: due volte con sicurezza, o molte volte sempre uguale.
@@ -4254,6 +4269,14 @@ struct Sightings {
 const SIGHT_MARGIN: f32 = 0.8;
 
 impl Sightings {
+    fn discard_table_read(&mut self, card: Card) {
+        let index = card as usize;
+        for sightings in [&mut self.table, &mut self.opponents, &mut self.lone_mine,
+                          &mut self.my_side, &mut self.their_side] {
+            sightings[index] = Sighting::default();
+        }
+    }
+
     /// Dopo una ripartenza gli avvistamenti del tavolo appartengono alle
     /// prese passate. Conserva le letture delle carte ancora in mano.
     fn resume_from(&mut self, hand: CardSet) {
@@ -4388,7 +4411,13 @@ impl Sightings {
         if o.count == 0 {
             return l;
         }
-        Sighting { count: o.count + l.count, first: o.first.min(l.first), last: o.last.max(l.last), margin: o.margin.max(l.margin) }
+        let latest = if (o.last, o.consecutive) >= (l.last, l.consecutive) { o } else { l };
+        Sighting {
+            count: o.count + l.count,
+            first: o.first.min(l.first),
+            margin: o.margin.max(l.margin),
+            ..latest
+        }
     }
 
     /// In mano c'è con sicurezza una carta che non ho ancora: ho già pescato dopo la presa in corso.
@@ -4500,6 +4529,19 @@ impl Sightings {
     /// Vista in tavola almeno una volta, anche senza sicurezza.
     /// La carta dell'avversario intravista meglio in tavola nelle ultime letture, anche letta
     /// senza sicurezza (fra quelle che può avere giocato).
+    fn confirmed_replacement(&self, pos: &Position, scene: &Scene, proposed: Card) -> bool {
+        if pos.step() != Step::OppMove || self.opp_sight(proposed).last == self.frame {
+            return false;
+        }
+        let Some((replacement, margin)) = scene.opp_slot.as_ref()
+            .filter(|view| !view.partial && !view.recovered_outline)
+            .and_then(|view| view.best(CardSet::FULL)) else { return false };
+        replacement != proposed && margin >= AUTO_MARGIN
+            && self.opp_sight(replacement).last == self.frame
+            && self.next_opp_play_skipping(pos, scene, &|card| card == proposed)
+                == Some((replacement, true))
+    }
+
     fn glimpsed_opp(&self, pos: &Position) -> Option<Card> {
         let allowed = pos.allowed();
         let cut = self.draw_seen(pos);
@@ -4556,6 +4598,23 @@ impl Sightings {
             return None;
         }
         let lead = self.first_table_card(pos)?;
+        // Con una mano parziale, due carte rilevate non provano che io abbia
+        // aperto. Se la risposta era già nella mia mano e la prima carta è
+        // comparsa dalla parte avversaria, l'apertura è dell'avversario.
+        let opening = self.table[lead as usize];
+        if self.hand[lead as usize].count == 0 && self.their_side[lead as usize].count > 0
+            && self.my_side[lead as usize].count == 0
+            && (0..40u8).any(|reply| {
+                let h = self.hand[reply as usize];
+                let t = self.my_side[reply as usize];
+                reply != lead && Some(reply) != pos.trump_card
+                    && h.count > 0 && h.margin >= AUTO_MARGIN && h.first < t.first
+                    && t.count > 0 && t.margin >= AUTO_MARGIN && opening.first < t.first
+                    && self.their_side[reply as usize].count == 0
+            })
+        {
+            return Some(OPP);
+        }
         // (La carta vista prima in mano e poi in tavola è mia anche se in mano non si è ancora
         // vista due volte: la mano letta in quel momento può aver perso una carta, letta solo in
         // parte e scartata come carta in movimento, e il conto delle carte in mano non basta.)
@@ -4756,6 +4815,12 @@ impl Sightings {
         !switched_off("SENZA_TAVOLO_VUOTO")
             && s.count > 0
             && self.closes.iter().any(|&(closed, cleared)| cleared > 0 && closed >= s.first && s.last < cleared)
+    }
+
+    /// Anche quando si rigiocano più eventi, una lettura di una presa
+    /// già chiusa non può diventare una nuova risposta.
+    fn replayable_opp(&self, card: Card) -> bool {
+        self.on_table(card) && !self.before_clear(&self.table[card as usize])
     }
 
     fn next_opp_play(&self, pos: &Position, scene: &Scene) -> Option<(Card, bool)> {
@@ -5899,6 +5964,58 @@ mod tests {
         a.undo();
         assert_eq!(a.pos.table, Some(1));
         assert_eq!(a.pos.tricks, 0);
+    }
+
+    #[test]
+    fn automatic_confirmation_requires_consecutive_distinct_frames() {
+        let mut sight = Sighting::default();
+        for frame in [1, 2, 4, 4, 4, 5] {
+            sight.bump(frame, 1.2);
+        }
+        assert!(!sight.stable_at(5, 4, 1.0));
+        for frame in 6..=7 { sight.bump(frame, 1.2); }
+        assert!(sight.stable_at(7, 4, 1.0));
+        for frame in 9..=12 { sight.bump(frame, 0.7); }
+        assert!(!sight.stable_at(12, 4, 1.0));
+    }
+
+    #[test]
+    fn confident_current_read_replaces_an_uncertain_opponent_proposal() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let weak = Scene {
+            my_slot: Some(seen(10, 5.0)),
+            opp_slot: Some(seen(12, 0.7)),
+            hand: vec![seen(20, 5.0), seen(30, 5.0)],
+            ..Scene::default()
+        };
+        show(&mut a, &weak);
+        a.vision.confirm = Some(Confirm { step: Step::OppMove, card: 12,
+            img: weak.opp_slot.as_ref().unwrap().img.clone(), vis: crate::vision::WHOLE, texture: None });
+        let mut correct = weak;
+        correct.opp_slot = Some(seen(13, 5.0));
+        show(&mut a, &correct);
+        assert_eq!(a.pos.tricks, 1);
+        assert!(a.pos.played.contains(13));
+        assert!(!a.pos.played.contains(12));
+        assert!(a.vision.confirm.is_none());
+    }
+
+    #[test]
+    fn catch_up_rejects_old_reads_before_a_cleared_trick() {
+        let mut sights = Sightings::default();
+        let played = Scene { opp_slot: Some(seen(12, 4.0)), ..Scene::default() };
+        sights.update(&played);
+        sights.update(&played);
+        sights.closes.push((2, 0));
+        sights.update(&Scene::default());
+        assert!(sights.on_table(12));
+        assert!(!sights.replayable_opp(12));
+
+        let next = Scene { opp_slot: Some(seen(13, 4.0)), ..Scene::default() };
+        sights.update(&next);
+        sights.update(&next);
+        assert!(sights.replayable_opp(13));
     }
 
     #[test]

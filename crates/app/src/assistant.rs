@@ -486,7 +486,7 @@ struct Vision {
     /// I centri delle caselle del tavolo dove si sono viste carte ferme.
     slots: Vec<[f32; 2]>,
     /// La lettura (mano e carta in tavola) a cui rimettersi in pari, e da quante letture è uguale.
-    behind: (Vec<Card>, Option<Card>, u32),
+    behind: Option<(RecoveryAnchor, u64, u32)>,
     /// La correzione della mano in attesa (carte da togliere, carte da mettere) e da quante letture
     /// è uguale.
     swap: (Vec<Card>, Vec<Card>, u32),
@@ -735,7 +735,19 @@ impl Assistant {
     /// Inserisce una carta indicata dall'utente. Falso se non è possibile adesso.
     fn enter(&mut self, c: Card) -> bool {
         let (tricks, step) = (self.pos.tricks, self.pos.step());
-        let observed = match step {
+        if !self.record_entered_card(c) {
+            return false;
+        }
+        if !self.vision.auto {
+            let step = if matches!(step, Step::Draw(_)) { Step::Draw(0) } else { step };
+            self.vision.user_moves.push((tricks, step, c));
+        }
+        self.auto_fill();
+        true
+    }
+
+    fn record_entered_card(&mut self, c: Card) -> bool {
+        let observed = match self.pos.step() {
             Step::MyMove => self.vision.sightings.my_side.get(c as usize),
             Step::OppMove => self.vision.sightings.their_side.get(c as usize),
             _ => None,
@@ -745,15 +757,7 @@ impl Assistant {
         });
         let crop = observed.filter(|s| s.count > 0 && s.last == self.vision.sightings.frame)
             .and_then(|_| self.vision.sightings.view(c));
-        let ok = self.record_entry(c, false, identified, crop);
-        if ok {
-            if !self.vision.auto {
-                let step = if matches!(step, Step::Draw(_)) { Step::Draw(0) } else { step };
-                self.vision.user_moves.push((tricks, step, c));
-            }
-            self.auto_fill();
-        }
-        ok
+        self.record_entry(c, false, identified, crop)
     }
 
     fn record_entry(&mut self, c: Card, auto: bool, identified: bool, crop: Option<(Img, [f32; 2])>) -> bool {
@@ -2392,70 +2396,47 @@ impl Assistant {
         let read = |v: &CardView| {
             v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN || (b.1 >= 0.0 && pos.hand.contains(b.0))).map(|b| b.0)
         };
-        let hand: Vec<Card> = scene.hand.iter().filter_map(read).collect();
-        let table: Vec<Card> = [&scene.opp_slot, &scene.my_slot].into_iter().flatten().filter_map(read).collect();
-        let on_table = scene.opp_slot.is_some() as usize + scene.my_slot.is_some() as usize;
-        if hand.len() != scene.hand.len() || hand.is_empty() || table.len() != on_table || table.len() > 1 {
-            self.vision.behind.2 = 0;
+        let key = RecoveryAnchor::new(
+            scene.hand.iter().filter_map(read).collect(),
+            scene.opp_slot.as_ref().and_then(read),
+            scene.my_slot.as_ref().and_then(read),
+        );
+        if key.hand.len() != scene.hand.len() || !(1..=3).contains(&key.hand.len())
+            || key.opponent.is_some() != scene.opp_slot.is_some()
+            || key.mine.is_some() != scene.my_slot.is_some()
+            || (key.opponent.is_some() && key.mine.is_some()) || !key.unique()
+        {
+            self.vision.behind = None;
             return false;
         }
-        let t = table.first().copied();
-        let b = &mut self.vision.behind;
-        if (b.0.as_slice(), b.1) == (hand.as_slice(), t) { b.2 += 1 } else { *b = (hand.clone(), t, 1) }
-        if b.2 < 2 {
-            return false;
-        }
+        let frame = self.vision.sightings.frame;
+        let consecutive = match self.vision.behind.take() {
+            Some((previous, last, count)) if previous == key && last == frame => count,
+            Some((previous, last, count)) if previous == key && last + 1 == frame => count + 1,
+            _ => 1,
+        };
         let mut target = CardSet::EMPTY;
-        for &c in &hand {
+        for &c in &key.hand {
             target.insert(c);
         }
-        let s = &self.vision.sightings;
-        let seen = |x: &Sighting| if x.count == 0 { u64::MAX } else { x.first };
-        let mut p = pos;
-        let mut moves: Vec<Card> = Vec::new();
-        for _ in 0..14 {
-            if !moves.is_empty() && p.hand == target && p.table == t && !matches!(p.step(), Step::Draw(_)) {
-                break;
-            }
-            let allowed = p.allowed();
-            let next = match p.step() {
-                // Una carta che ho adesso (o che ho avuto in mano nel frattempo): la vista prima.
-                Step::Draw(_) => (0..40u8)
-                    .filter(|&c| allowed.contains(c) && !p.hand.contains(c) && Some(c) != t)
-                    .filter(|&c| target.contains(c) || s.in_hand(c))
-                    .min_by_key(|&c| (seen(&s.hand[c as usize]), !target.contains(c))),
-                // Una mia carta che non ho più (o che adesso è in tavola): quella uscita prima.
-                Step::MyMove => p
-                    .hand
-                    .iter()
-                    .filter(|&c| allowed.contains(c) && !target.contains(c))
-                    .min_by_key(|&c| (Some(c) == t && p.hand.len() > target.len() as u32 + 1, seen(&s.table[c as usize]))),
-                // Una carta vista in tavola che non è mai stata mia: quella comparsa prima.
-                Step::OppMove => (0..40u8)
-                    .filter(|&c| allowed.contains(c) && !target.contains(c) && !p.hand.contains(c) && s.hand[c as usize].count == 0)
-                    .filter(|&c| s.replayable_opp(c))
-                    .min_by_key(|&c| (Some(c) == t && p.hand.len() > target.len() as u32, seen(&s.table[c as usize]))),
-                _ => None,
-            };
-            let Some(c) = next else { return false };
-            if p.enter(c).is_none() {
-                return false;
-            }
-            moves.push(c);
-        }
-        if moves.is_empty() || p.hand != target || p.table != t || matches!(p.step(), Step::Draw(_)) {
+        let table = key.opponent.or(key.mine);
+        self.vision.behind = Some((key, frame, consecutive));
+        if consecutive < 2 {
             return false;
         }
-        // Torna: le stesse giocate entrano nella partita vera, una per una.
+        let Some(moves) = CatchUpSearch::solve(pos, target, table, &self.vision.sightings) else {
+            return false;
+        };
+        // Applica solo la sequenza già verificata. Il completamento automatico tra due
+        // eventi potrebbe anticipare una carta e interrompere la ricostruzione a metà.
         let n = moves.len();
         self.vision.auto = true;
-        for &c in &moves {
-            if !self.pos.allowed().contains(c) || !self.enter(c) {
-                break;
-            }
+        for c in moves {
+            let entered = self.record_entered_card(c);
+            debug_assert!(entered);
         }
         self.vision.auto = false;
-        self.vision.behind.2 = 0;
+        self.vision.behind = None;
         self.vision.last = None;
         self.vision.status = format!("Ero rimasto indietro: ho ripreso {n} giocate dalle letture precedenti");
         true
@@ -4878,6 +4859,87 @@ impl Sightings {
     }
 }
 
+/// Una stessa mano può risultare da prese diverse. Le letture in ordine di tempo
+/// restringono la ricerca; due storici ancora compatibili restano un'incertezza.
+struct CatchUpSearch<'a> {
+    hand: CardSet,
+    table: Option<Card>,
+    sights: &'a Sightings,
+    left: usize,
+    initial_draws: usize,
+    solution: Option<Vec<Card>>,
+}
+
+impl<'a> CatchUpSearch<'a> {
+    fn solve(pos: Position, hand: CardSet, table: Option<Card>, sights: &'a Sightings) -> Option<Vec<Card>> {
+        let mut search = Self {
+            hand,
+            table,
+            sights,
+            left: 512,
+            initial_draws: pos.to_draw as usize,
+            solution: None,
+        };
+        if search.visit(pos, &mut Vec::new(), 0) { search.solution } else { None }
+    }
+
+    /// Falso se la ricerca è ambigua o raggiunge il limite prima di verificarne l'unicità.
+    fn visit(&mut self, pos: Position, moves: &mut Vec<Card>, earliest: u64) -> bool {
+        if pos.hand == self.hand && pos.table == self.table && !matches!(pos.step(), Step::Draw(_)) {
+            if moves.is_empty() {
+                return true;
+            }
+            let mut sequence = moves.clone();
+            sequence[..self.initial_draws].sort_unstable();
+            match &self.solution {
+                Some(previous) => return previous == &sequence,
+                None => self.solution = Some(sequence),
+            }
+            return true;
+        }
+        if moves.len() == 14 {
+            return true;
+        }
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        for card in pos.allowed().iter() {
+            if Some(card) == self.table && (pos.table.is_some() || matches!(pos.step(), Step::Draw(_))) {
+                continue;
+            }
+            let index = card as usize;
+            let sight = match pos.step() {
+                Step::Draw(_) if self.hand.contains(card) || self.sights.in_hand(card) => self.sights.hand[index],
+                Step::MyMove if !self.hand.contains(card) => self.sights.table[index],
+                Step::OppMove if !self.hand.contains(card) && self.sights.hand[index].count == 0
+                    && self.sights.replayable_opp(card) => self.sights.table[index],
+                _ => continue,
+            };
+            let mut next = pos;
+            if next.enter(card).is_none() || next.played.minus(self.hand) != next.played {
+                continue;
+            }
+            if next.table == self.table && self.table.is_some() && next.hand != self.hand {
+                continue;
+            }
+            // Le pescate della distribuzione possono essere riconosciute in ordine diverso.
+            let initial_draw = pos.tricks == 0 && matches!(pos.step(), Step::Draw(_));
+            if !initial_draw && sight.count > 0 && sight.last < earliest {
+                continue;
+            }
+            moves.push(card);
+            let next_earliest = if initial_draw || sight.count == 0 { earliest } else { earliest.max(sight.first) };
+            let complete = self.visit(next, moves, next_earliest);
+            moves.pop();
+            if !complete {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod session_replay;
 
@@ -6016,6 +6078,82 @@ mod tests {
         sights.update(&next);
         sights.update(&next);
         assert!(sights.replayable_opp(13));
+    }
+
+    #[test]
+    fn catch_up_tries_an_alternate_reply_and_records_the_verified_trick() {
+        let mut a = manual_turn();
+        let sights = &mut a.vision.sightings;
+        let lead = Scene { my_slot: Some(seen(10, 4.0)), ..Default::default() };
+        sights.update(&lead);
+        for card in [1, 12] {
+            sights.update(&Scene { opp_slot: Some(seen(card, 4.0)), ..lead.clone() });
+        }
+        let mut current = Scene {
+            hand: vec![seen(30, 4.0), seen(31, 4.0)],
+            my_slot: Some(seen(20, 4.0)),
+            ..Default::default()
+        };
+        a.vision.sightings.update(&current);
+        assert!(!a.catch_up(&current));
+        assert!(!a.catch_up(&current)); // Una singola lettura non vale due.
+        current.hand.reverse();
+        a.vision.sightings.update(&current);
+        assert!(a.catch_up(&current));
+        assert_eq!(a.pos.hand.to_vec(), [30, 31]);
+        assert_eq!(a.pos.table, Some(20));
+        assert_eq!(a.pos.leader, ME);
+        assert_eq!(a.pos.points, [21, 0]);
+        assert_eq!(a.tricks.len(), 1);
+        assert_eq!(a.tricks[0].follow, 12);
+        assert!(!a.pos.played.contains(1));
+    }
+
+    #[test]
+    fn catch_up_does_not_write_a_reply_when_two_histories_explain_the_screen() {
+        let mut a = manual_turn();
+        let lead = Scene { my_slot: Some(seen(10, 4.0)), ..Default::default() };
+        a.vision.sightings.update(&lead);
+        for card in [12, 13] {
+            a.vision.sightings.update(&Scene { opp_slot: Some(seen(card, 4.0)), ..lead.clone() });
+        }
+        let current = Scene {
+            hand: vec![seen(20, 4.0), seen(30, 4.0), seen(31, 4.0)],
+            ..Default::default()
+        };
+        let before = a.rec.events.len();
+        for _ in 0..3 {
+            a.vision.sightings.update(&current);
+            assert!(!a.catch_up(&current));
+        }
+        assert_eq!(a.rec.events.len(), before);
+        assert_eq!(a.pos.points, [0, 0]);
+        assert!(a.pos.played.is_empty());
+    }
+
+    #[test]
+    fn catch_up_stops_at_the_verified_screen_even_when_next_moves_are_forced() {
+        let mut a = manual_turn();
+        a.pos.hand.remove(30);
+        a.pos.deck_len = 0;
+        a.pos.tricks = 18;
+        a.pos.leader = OPP;
+        a.pos.table = Some(12);
+        a.pos.opp_hand_len = 1;
+        a.pos.played = CardSet::FULL;
+        for c in [1, 10, 12, 20] {
+            a.pos.played.remove(c);
+        }
+        let scene = Scene { hand: vec![seen(20, 4.0)], ..Default::default() };
+        a.vision.sightings.update(&scene);
+        assert!(!a.catch_up(&scene));
+        a.vision.sightings.update(&scene);
+        assert!(a.catch_up(&scene));
+        assert_eq!(a.pos.tricks, 19);
+        assert_eq!(a.pos.step(), Step::MyMove);
+        assert_eq!(a.pos.hand.to_vec(), [20]);
+        assert!(!a.pos.played.contains(1));
+        assert_eq!(a.tricks[0].follow, 10);
     }
 
     #[test]

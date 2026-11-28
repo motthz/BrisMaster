@@ -3117,10 +3117,10 @@ impl Assistant {
     fn steady(&self, step: Step, card: Card) -> bool {
         let s = &self.vision.sightings;
         match step {
-            Step::Draw(_) => s.hand.get(card as usize).is_some_and(|h| h.count >= 6 && h.margin >= 0.8 && h.last == s.frame),
+            Step::Draw(_) => s.hand.get(card as usize).is_some_and(|h| h.stable_at(s.frame, 6, 0.8)),
             Step::OppMove => {
                 let o = s.opp_sight(card);
-                o.count >= 4 && o.margin >= 1.0 && o.last == s.frame
+                o.stable_at(s.frame, 4, 1.0)
             }
             // Una mia carta sparita dalla mano da tre letture, con le altre lette con sicurezza e
             // proprio quelle che la partita dice: l'ho giocata (il sito la fa volare in tavola).
@@ -4194,6 +4194,8 @@ struct Sighting {
     first: u64,
     last: u64,
     margin: f32,
+    consecutive: u32,
+    consecutive_margin: f32,
 }
 
 impl Sighting {
@@ -4202,8 +4204,19 @@ impl Sighting {
             self.first = frame;
         }
         self.count += 1;
+        if self.consecutive == 0 || self.last.saturating_add(1) < frame {
+            self.consecutive = 1;
+            self.consecutive_margin = margin;
+        } else {
+            self.consecutive += u32::from(self.last != frame);
+            self.consecutive_margin = self.consecutive_margin.max(margin);
+        }
         self.last = frame;
         self.margin = self.margin.max(margin);
+    }
+
+    fn stable_at(&self, frame: u64, count: u32, margin: f32) -> bool {
+        self.last == frame && self.consecutive >= count && self.consecutive_margin >= margin
     }
 
     /// Vista abbastanza da crederci: due volte con sicurezza, o molte volte sempre uguale.
@@ -4398,7 +4411,13 @@ impl Sightings {
         if o.count == 0 {
             return l;
         }
-        Sighting { count: o.count + l.count, first: o.first.min(l.first), last: o.last.max(l.last), margin: o.margin.max(l.margin) }
+        let latest = if (o.last, o.consecutive) >= (l.last, l.consecutive) { o } else { l };
+        Sighting {
+            count: o.count + l.count,
+            first: o.first.min(l.first),
+            margin: o.margin.max(l.margin),
+            ..latest
+        }
     }
 
     /// In mano c'è con sicurezza una carta che non ho ancora: ho già pescato dopo la presa in corso.
@@ -5928,6 +5947,19 @@ mod tests {
         a.undo();
         assert_eq!(a.pos.table, Some(1));
         assert_eq!(a.pos.tricks, 0);
+    }
+
+    #[test]
+    fn automatic_confirmation_requires_consecutive_distinct_frames() {
+        let mut sight = Sighting::default();
+        for frame in [1, 2, 4, 4, 4, 5] {
+            sight.bump(frame, 1.2);
+        }
+        assert!(!sight.stable_at(5, 4, 1.0));
+        for frame in 6..=7 { sight.bump(frame, 1.2); }
+        assert!(sight.stable_at(7, 4, 1.0));
+        for frame in 9..=12 { sight.bump(frame, 0.7); }
+        assert!(!sight.stable_at(12, 4, 1.0));
     }
 
     #[test]

@@ -5,3 +5,5 @@
 - Nell'editor delle zone puoi correggere i riquadri della briscola, della mano e delle due giocate. Psy Fly mostra i ruoli rilevati.
 
 I risultati della validazione e le istruzioni per ripeterla sono nel [rapporto sul recupero delle prese](RECUPERO-STORICO-PRESE.md).
+
+Il collaudo comprende replay sintetici e schermate reali annotate. La verifica interattiva su Windows con una partita completa di Briscola resta da eseguire.

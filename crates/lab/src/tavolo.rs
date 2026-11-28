@@ -164,6 +164,11 @@ impl Tavolo {
         self.g.is_over()
     }
 
+    /// Quello che vede chi deve giocare (per un bot al posto della persona).
+    pub fn osservazione(&self) -> Observation {
+        Observation::of(&self.g, self.g.to_move())
+    }
+
     pub fn tocca_umano(&self) -> bool {
         !self.g.is_over() && self.g.to_move() == self.umano
     }

@@ -4598,6 +4598,23 @@ impl Sightings {
             return None;
         }
         let lead = self.first_table_card(pos)?;
+        // Con una mano parziale, due carte rilevate non provano che io abbia
+        // aperto. Se la risposta era già nella mia mano e la prima carta è
+        // comparsa dalla parte avversaria, l'apertura è dell'avversario.
+        let opening = self.table[lead as usize];
+        if self.hand[lead as usize].count == 0 && self.their_side[lead as usize].count > 0
+            && self.my_side[lead as usize].count == 0
+            && (0..40u8).any(|reply| {
+                let h = self.hand[reply as usize];
+                let t = self.my_side[reply as usize];
+                reply != lead && Some(reply) != pos.trump_card
+                    && h.count > 0 && h.margin >= AUTO_MARGIN && h.first < t.first
+                    && t.count > 0 && t.margin >= AUTO_MARGIN && opening.first < t.first
+                    && self.their_side[reply as usize].count == 0
+            })
+        {
+            return Some(OPP);
+        }
         // (La carta vista prima in mano e poi in tavola è mia anche se in mano non si è ancora
         // vista due volte: la mano letta in quel momento può aver perso una carta, letta solo in
         // parte e scartata come carta in movimento, e il conto delle carte in mano non basta.)

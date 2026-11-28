@@ -3156,13 +3156,17 @@ fn assign_briscola(img: &Img, mut a: Analysis) -> Scene {
             scene.my_slot = Some(low.view.clone());
         }
     }
-    let full_hand = hand.len() == 3 && hand.iter().all(|card| !card.partial() && card.score >= KNOWN_DECK);
-    if full_hand && scene.my_slot.is_none() && scene.opp_slot.is_none()
+    let reliable_hand = (2..=3).contains(&hand.len())
+        && hand.iter().all(|card| !card.partial() && card.score >= KNOWN_DECK);
+    if reliable_hand && scene.my_slot.is_none() && scene.opp_slot.is_none()
         && scene.trump.as_ref().is_none_or(|card| card.partial) && card_l >= 70.0
     {
         if let Some(x) = hand_cx {
             let card_w = hand.iter().map(|card| card.rect.short()).sum::<f32>() / hand.len() as f32;
-            if let Some(candidate) = trump_from_deck_edge(img, x, top, card_l, card_w) {
+            if let Some(candidate) = trump_from_deck_edge(img, x, top, card_l, card_w)
+                .filter(|candidate| hand.len() == 3 || (candidate.score >= 0.86
+                    && candidate.view.best(briscola_core::cards::CardSet::FULL)
+                        .is_some_and(|(_, margin)| margin >= 1.4))) {
                 let current = scene.trump.as_ref().map_or(0.0, |card| {
                     card.sim.iter().copied().fold(0.0, f32::max)
                 });
@@ -3170,7 +3174,10 @@ fn assign_briscola(img: &Img, mut a: Analysis) -> Scene {
                     scene.trump = Some(candidate.view);
                 }
             }
-            if let Some(candidate) = trump_under_dark_back(img, x, top, card_l, card_w) {
+            if let Some(candidate) = trump_under_dark_back(img, x, top, card_l, card_w)
+                .filter(|candidate| hand.len() == 3 || (candidate.score >= 0.86
+                    && candidate.view.best(briscola_core::cards::CardSet::FULL)
+                        .is_some_and(|(_, margin)| margin >= 1.4))) {
                 let current = scene.trump.as_ref().map_or(0.0, |card| {
                     card.sim.iter().copied().fold(0.0, f32::max)
                 });

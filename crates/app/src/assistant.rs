@@ -396,6 +396,16 @@ const BEHIND: u32 = 4;
 const RESTART: u32 = 12;
 
 /// Lettura della partita dallo schermo.
+struct ReplyHypotheses {
+    entry: usize,
+    candidates: CardSet,
+    last_visible: u64,
+    cleared: bool,
+    advice: Option<((Option<Card>, Option<Card>), Receiver<Option<Card>>)>,
+    advice_result: Option<Card>,
+    recommendation: Option<Card>,
+}
+
 #[derive(Default)]
 struct Vision {
     reader: Option<Reader<Scene>>,
@@ -442,6 +452,7 @@ struct Vision {
     /// Letture di fila senza tavolo, e se da quando il tavolo è tornato non ci si è ancora
     /// riallineati: solo allora la partita può essere andata avanti senza che si vedesse.
     away: u32,
+    uncertain_reply: Option<ReplyHypotheses>,
     interrupted_lead: Option<(usize, u64, Card)>,
     gap: bool,
     /// Indici dei riallineamenti senza eventi completi: non sono giocate osservate.
@@ -568,6 +579,7 @@ impl Assistant {
         self.play_best_queued = false;
         self.vision.seen = None;
         self.vision.confirm = None;
+        self.vision.uncertain_reply = None;
     }
 
     fn set_first(&mut self, p: u8) {
@@ -1339,6 +1351,9 @@ impl Assistant {
             }
         }
         self.vision.sightings.update(scene);
+        if self.follow_uncertain_reply(scene, prev == sig) {
+            return;
+        }
         if self.vision.gap && prev == sig {
             self.recover_reply_after_gap(scene);
         }
@@ -2531,6 +2546,111 @@ impl Assistant {
         true
     }
 
+    /// Conserva le alternative della risposta finché la presa successiva
+    /// offre una pescata o un'apertura con cui verificarle.
+    fn follow_uncertain_reply(&mut self, scene: &Scene, stable: bool) -> bool {
+        if self.pos.step() != Step::OppMove || self.pos.table.is_none() {
+            self.vision.uncertain_reply = None;
+            return false;
+        }
+        let now = self.vision.sightings.frame;
+        let certain = |view: &CardView| {
+            (!view.partial && !view.recovered_outline).then(|| view.best(CardSet::FULL))
+                .flatten().filter(|&(_, margin)| margin >= AUTO_MARGIN).map(|(card, _)| card)
+        };
+        if stable && scene.my_slot.as_ref().and_then(certain) == self.pos.table {
+            if let Some(view) = &scene.opp_slot {
+                if let Some((best, margin)) = view.best(self.pos.allowed()) {
+                    if (0.3..AUTO_MARGIN).contains(&margin) && !view.recovered_outline {
+                        let candidates: CardSet = self.pos.allowed().iter().filter(|&card| {
+                            view.scores[best as usize] - view.scores[card as usize] <= AUTO_MARGIN
+                                && !self.vision.doubts.contains(&(Step::OppMove, card))
+                        }).collect();
+                        if (2..=3).contains(&candidates.len()) {
+                            self.vision.uncertain_reply = Some(ReplyHypotheses {
+                                entry: self.history.len(), candidates, last_visible: now,
+                                cleared: false, advice: None, advice_result: None, recommendation: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(mut pending) = self.vision.uncertain_reply.take() else { return false };
+        if pending.entry != self.history.len() || now.saturating_sub(pending.last_visible) > 8 {
+            return false;
+        }
+        if scene.my_slot.is_none() && scene.opp_slot.is_none() {
+            pending.cleared = true;
+        }
+        if !stable || !pending.cleared || scene.my_slot.is_some() {
+            pending.recommendation = None;
+            self.vision.uncertain_reply = Some(pending);
+            return false;
+        }
+
+        let hand: CardSet = scene.hand.iter().filter_map(certain).collect();
+        let new = hand.minus(self.pos.hand);
+        let expected = if self.pos.deck_len == 0 { 0 } else { 1 };
+        let next = scene.opp_slot.as_ref().and_then(certain);
+        if hand.len() != scene.hand.len() as u32 || !self.pos.hand.minus(hand).is_empty()
+            || new.len() != expected || (scene.opp_slot.is_some() && next.is_none())
+        {
+            pending.recommendation = None;
+            self.vision.uncertain_reply = Some(pending);
+            return false;
+        }
+        let draw = new.iter().next();
+        let positions: Vec<_> = pending.candidates.iter().filter_map(|reply| {
+            let mut position = self.pos;
+            position.enter(reply)?.as_ref()?;
+            if let Some(card) = draw { position.enter(card)?; }
+            if position.hand != hand || (next.is_some() && position.step() != Step::OppMove) {
+                return None;
+            }
+            if let Some(card) = next { position.enter(card)?; }
+            Some((reply, position))
+        }).collect();
+
+        if let [(reply, _)] = positions.as_slice() {
+            self.record_entry(*reply, true, false, None);
+            if let Some(card) = draw { self.record_entry(card, true, true, None); }
+            self.vision.last = None;
+            self.vision.inconsistent = false;
+            self.vision.status = "Risposta della presa precedente verificata dalle carte successive.".into();
+            return true;
+        }
+        let waiting = positions.len() >= 2;
+        pending.recommendation = None;
+        if waiting && positions.iter().all(|(_, pos)| pos.step() == Step::MyMove) {
+            // Il calcolo è asincrono e il suggerimento vale solo per la
+            // combinazione di pescata e apertura analizzata.
+            let key = (draw, next);
+            if pending.advice.as_ref().is_none_or(|(prev, _)| *prev != key) {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let mut rng = SmallRng::from_entropy();
+                    let cfg = crate::app::engine_cfg(500);
+                    let mut choices = positions.iter().map(|(_, pos)| {
+                        evaluate_with_log(&pos.observation(), &cfg, &[], &mut rng)
+                            .first().map(|eval| eval.card)
+                    });
+                    let choice = choices.next().flatten().filter(|&first| choices.all(|card| card == Some(first)));
+                    let _ = tx.send(choice);
+                });
+                pending.advice = Some((key, rx));
+                pending.advice_result = None;
+            }
+            if let Some((_, rx)) = &pending.advice {
+                if let Ok(card) = rx.try_recv() { pending.advice_result = card; }
+            }
+            pending.recommendation = pending.advice_result;
+        }
+        self.vision.uncertain_reply = Some(pending);
+        false
+    }
+
     /// La briscola scoperta (chiede conferma se non è sicura).
     fn sync_trump(&mut self, scene: &Scene) {
         self.vision.auto = true;
@@ -3219,6 +3339,9 @@ impl Assistant {
             {
                 self.restart_vision(ui.ctx());
             }
+        }
+        if let Some(card) = self.vision.uncertain_reply.as_ref().and_then(|pending| pending.recommendation) {
+            ui.colored_label(GOLD, format!("Consiglio provvisorio: {}. Le letture possibili concordano.", cards::name(card)));
         }
         ui.label(RichText::new(&self.vision.status).small().weak());
         let last = self.vision.reader.as_ref().and_then(|r| r.last_frame());
@@ -5576,6 +5699,27 @@ mod tests {
         a.set_first(ME);
         for c in [10, 20, 30] { a.enter(c); }
         a
+    }
+
+    #[test]
+    fn settles_uncertain_reply_when_a_new_opponent_lead_reveals_the_winner() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let mut uncertain = seen(21, 4.0);
+        uncertain.scores[1] = uncertain.scores[21] - 0.6;
+        let table = Scene { my_slot: Some(seen(10, 8.0)), opp_slot: Some(uncertain), ..Default::default() };
+        assert!(!a.follow_uncertain_reply(&table, true));
+        assert_eq!(a.vision.uncertain_reply.as_ref().unwrap().candidates.to_vec(), vec![1, 21]);
+        let mut next = Scene { hand: [20, 30, 11].map(|c| seen(c, 8.0)).to_vec(), ..Default::default() };
+        assert!(!a.follow_uncertain_reply(&next, true));
+        assert!(a.vision.uncertain_reply.is_some());
+        assert_eq!(a.pos.tricks, 0);
+        next.opp_slot = Some(seen(22, 8.0));
+        assert!(a.follow_uncertain_reply(&next, true));
+        assert_eq!(a.pos.tricks, 1);
+        assert!(a.pos.played.contains(1));
+        assert!(!a.pos.played.contains(21));
+        assert!(a.pos.hand.contains(11));
     }
 
     /// La partita ha in mano una carta sbagliata e lo schermo mostra per secondi un'altra carta,

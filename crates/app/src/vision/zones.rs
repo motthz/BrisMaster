@@ -53,7 +53,11 @@ pub(super) fn apply(scene: &mut Scene, area: Area, geom: Geom) {
         return;
     }
     let current = *profile().lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(current) = current.filter(|current| current.source == Source::new(area, geom)) {
+    apply_profile(scene, current, Source::new(area, geom));
+}
+
+fn apply_profile(scene: &mut Scene, profile: Option<Profile>, source: Source) {
+    if let Some(current) = profile.filter(|current| current.source == source) {
         assign(scene, current.zones);
     }
 }
@@ -251,4 +255,28 @@ mod tests {
         assign(&mut scene, [None, None, None, overlapping]);
         assert!(scene.my_slot.is_none() && scene.opp_slot.is_some());
     }
+    #[test]
+    fn profile_falls_back_after_monitor_changes_and_accepts_recalibration() {
+        let area = Area { monitor: 0, rect: None };
+        let geom = Geom { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, scale: 1.0 };
+        let original = Source::new(area, geom);
+        let mut profile = Profile { source: original, zones: [None, None,
+            Some([0.35, 0.30, 0.55, 0.70]), Some([0.55, 0.30, 0.75, 0.70])] };
+        let mut scene = Scene { my_slot: Some(card(0.65)), opp_slot: Some(card(0.45)), ..Scene::default() };
+        apply_profile(&mut scene, Some(profile), original);
+        assert_eq!(scene.my_slot.as_ref().unwrap().at, card(0.45).at);
+
+        let changed = Source::new(area, Geom { x: -2560.0, w: 2560.0, h: 1440.0, scale: 1.25, ..geom });
+        let mut moved = Scene { my_slot: Some(card(0.85)), opp_slot: Some(card(0.65)), ..Scene::default() };
+        apply_profile(&mut moved, Some(profile), changed);
+        assert_eq!(moved.my_slot.as_ref().unwrap().at, card(0.85).at);
+        profile.source = changed;
+        profile.zones = [None, None, Some([0.72, 0.30, 0.9, 0.70]), Some([0.78, 0.30, 0.95, 0.70])];
+        apply_profile(&mut moved, Some(profile), changed);
+        assert_eq!(moved.my_slot.as_ref().unwrap().at, card(0.85).at);
+        profile.zones = [None, None, Some([0.57, 0.30, 0.72, 0.70]), Some([0.78, 0.30, 0.95, 0.70])];
+        apply_profile(&mut moved, Some(profile), changed);
+        assert_eq!(moved.my_slot.as_ref().unwrap().at, card(0.65).at);
+    }
+
 }

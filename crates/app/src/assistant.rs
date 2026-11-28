@@ -1391,11 +1391,15 @@ impl Assistant {
             let s = &self.vision.sightings;
             let now_sure = match c.0 {
                 Step::Draw(_) => s.hand[c.1 as usize].sure(),
-                Step::OppMove => s.opp_sight(c.1).sure(),
+                Step::OppMove => s.opp_sight(c.1).sure()
+                    || s.confirmed_replacement(&self.pos, scene, c.1),
                 Step::MyMove => s.on_table(c.1),
                 _ => false,
             };
             if now_sure && !self.vision.doubts.contains(&c) && c.0 == self.pos.step() {
+                if c.0 == Step::OppMove && !s.opp_sight(c.1).sure() {
+                    self.vision.sightings.discard_table_read(c.1);
+                }
                 self.vision.confirm = None;
             }
         }
@@ -1643,9 +1647,7 @@ impl Assistant {
             self.undo_entries();
         }
         let s = &mut self.vision.sightings;
-        for list in [&mut s.table, &mut s.opponents, &mut s.lone_mine, &mut s.my_side, &mut s.their_side] {
-            list[x as usize] = Sighting::default();
-        }
+        s.discard_table_read(x);
         self.vision.last = None;
         self.vision.auto = true;
         let ok = self.enter(y);
@@ -4254,6 +4256,14 @@ struct Sightings {
 const SIGHT_MARGIN: f32 = 0.8;
 
 impl Sightings {
+    fn discard_table_read(&mut self, card: Card) {
+        let index = card as usize;
+        for sightings in [&mut self.table, &mut self.opponents, &mut self.lone_mine,
+                          &mut self.my_side, &mut self.their_side] {
+            sightings[index] = Sighting::default();
+        }
+    }
+
     /// Dopo una ripartenza gli avvistamenti del tavolo appartengono alle
     /// prese passate. Conserva le letture delle carte ancora in mano.
     fn resume_from(&mut self, hand: CardSet) {
@@ -4500,6 +4510,19 @@ impl Sightings {
     /// Vista in tavola almeno una volta, anche senza sicurezza.
     /// La carta dell'avversario intravista meglio in tavola nelle ultime letture, anche letta
     /// senza sicurezza (fra quelle che può avere giocato).
+    fn confirmed_replacement(&self, pos: &Position, scene: &Scene, proposed: Card) -> bool {
+        if pos.step() != Step::OppMove || self.opp_sight(proposed).last == self.frame {
+            return false;
+        }
+        let Some((replacement, margin)) = scene.opp_slot.as_ref()
+            .filter(|view| !view.partial && !view.recovered_outline)
+            .and_then(|view| view.best(CardSet::FULL)) else { return false };
+        replacement != proposed && margin >= AUTO_MARGIN
+            && self.opp_sight(replacement).last == self.frame
+            && self.next_opp_play_skipping(pos, scene, &|card| card == proposed)
+                == Some((replacement, true))
+    }
+
     fn glimpsed_opp(&self, pos: &Position) -> Option<Card> {
         let allowed = pos.allowed();
         let cut = self.draw_seen(pos);
@@ -5905,6 +5928,28 @@ mod tests {
         a.undo();
         assert_eq!(a.pos.table, Some(1));
         assert_eq!(a.pos.tricks, 0);
+    }
+
+    #[test]
+    fn confident_current_read_replaces_an_uncertain_opponent_proposal() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let weak = Scene {
+            my_slot: Some(seen(10, 5.0)),
+            opp_slot: Some(seen(12, 0.7)),
+            hand: vec![seen(20, 5.0), seen(30, 5.0)],
+            ..Scene::default()
+        };
+        show(&mut a, &weak);
+        a.vision.confirm = Some(Confirm { step: Step::OppMove, card: 12,
+            img: weak.opp_slot.as_ref().unwrap().img.clone(), vis: crate::vision::WHOLE, texture: None });
+        let mut correct = weak;
+        correct.opp_slot = Some(seen(13, 5.0));
+        show(&mut a, &correct);
+        assert_eq!(a.pos.tricks, 1);
+        assert!(a.pos.played.contains(13));
+        assert!(!a.pos.played.contains(12));
+        assert!(a.vision.confirm.is_none());
     }
 
     #[test]

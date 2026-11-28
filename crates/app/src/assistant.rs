@@ -2431,7 +2431,7 @@ impl Assistant {
                 // Una carta vista in tavola che non è mai stata mia: quella comparsa prima.
                 Step::OppMove => (0..40u8)
                     .filter(|&c| allowed.contains(c) && !target.contains(c) && !p.hand.contains(c) && s.hand[c as usize].count == 0)
-                    .filter(|&c| s.on_table(c))
+                    .filter(|&c| s.replayable_opp(c))
                     .min_by_key(|&c| (Some(c) == t && p.hand.len() > target.len() as u32, seen(&s.table[c as usize]))),
                 _ => None,
             };
@@ -4758,6 +4758,12 @@ impl Sightings {
             && self.closes.iter().any(|&(closed, cleared)| cleared > 0 && closed >= s.first && s.last < cleared)
     }
 
+    /// Anche quando si rigiocano più eventi, una lettura di una presa
+    /// già chiusa non può diventare una nuova risposta.
+    fn replayable_opp(&self, card: Card) -> bool {
+        self.on_table(card) && !self.before_clear(&self.table[card as usize])
+    }
+
     fn next_opp_play(&self, pos: &Position, scene: &Scene) -> Option<(Card, bool)> {
         self.next_opp_play_skipping(pos, scene, &|_| false)
     }
@@ -5899,6 +5905,23 @@ mod tests {
         a.undo();
         assert_eq!(a.pos.table, Some(1));
         assert_eq!(a.pos.tricks, 0);
+    }
+
+    #[test]
+    fn catch_up_rejects_old_reads_before_a_cleared_trick() {
+        let mut sights = Sightings::default();
+        let played = Scene { opp_slot: Some(seen(12, 4.0)), ..Scene::default() };
+        sights.update(&played);
+        sights.update(&played);
+        sights.closes.push((2, 0));
+        sights.update(&Scene::default());
+        assert!(sights.on_table(12));
+        assert!(!sights.replayable_opp(12));
+
+        let next = Scene { opp_slot: Some(seen(13, 4.0)), ..Scene::default() };
+        sights.update(&next);
+        sights.update(&next);
+        assert!(sights.replayable_opp(13));
     }
 
     #[test]

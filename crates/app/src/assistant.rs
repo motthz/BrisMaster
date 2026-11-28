@@ -1454,7 +1454,7 @@ impl Assistant {
             self.vision.ended = if live { 0 } else { self.vision.ended + tick };
             if self.vision.ended >= 5 {
                 self.vision.ended = 0;
-                self.finish_unseen();
+                self.finish_from_screen(scene);
             }
         } else {
             self.vision.ended = 0;
@@ -2427,6 +2427,11 @@ impl Assistant {
         let Some(moves) = CatchUpSearch::solve(pos, target, table, &self.vision.sightings) else {
             return false;
         };
+        self.record_recovered_moves(moves);
+        true
+    }
+
+    fn record_recovered_moves(&mut self, moves: Vec<Card>) {
         // Applica solo la sequenza già verificata. Il completamento automatico tra due
         // eventi potrebbe anticipare una carta e interrompere la ricostruzione a metà.
         let n = moves.len();
@@ -2439,7 +2444,6 @@ impl Assistant {
         self.vision.behind = None;
         self.vision.last = None;
         self.vision.status = format!("Ero rimasto indietro: ho ripreso {n} giocate dalle letture precedenti");
-        true
     }
 
     /// Ripartenza a tavolo vuoto: le mie carte sono quelle che si vedono, le prese passate si
@@ -3031,6 +3035,23 @@ impl Assistant {
     fn reject(&mut self, step: Step, card: Card) {
         self.vision.doubts.push((step, card));
         self.vision.sightings.forget(step, card);
+    }
+
+    /// Il tavolo ormai vuoto dà un punto di arrivo. Prima di chiudere con
+    /// lo storico incompleto, prova a recuperare le giocate già avvistate.
+    fn finish_from_screen(&mut self, scene: &Scene) {
+        if scene.hand.is_empty() && scene.my_slot.is_none() && scene.opp_slot.is_none()
+            && self.vision.confirm.is_none()
+            && !self.vision.sightings.hand.is_empty()
+        {
+            if let Some(moves) = CatchUpSearch::solve(
+                self.pos, CardSet::EMPTY, None, &self.vision.sightings,
+            ) {
+                self.record_recovered_moves(moves);
+                return;
+            }
+        }
+        self.finish_unseen();
     }
 
     /// Chiude la partita quando le ultime prese non si sono viste: le carte rimaste risultano
@@ -4885,7 +4906,13 @@ impl<'a> CatchUpSearch<'a> {
 
     /// Falso se la ricerca è ambigua o raggiunge il limite prima di verificarne l'unicità.
     fn visit(&mut self, pos: Position, moves: &mut Vec<Card>, earliest: u64) -> bool {
-        if pos.hand == self.hand && pos.table == self.table && !matches!(pos.step(), Step::Draw(_)) {
+        let terminal_target = self.hand.is_empty() && self.table.is_none();
+        let reached = if terminal_target {
+            pos.step() == Step::Over && pos.hand.is_empty() && pos.table.is_none()
+        } else {
+            pos.hand == self.hand && pos.table == self.table && !matches!(pos.step(), Step::Draw(_))
+        };
+        if reached {
             if moves.is_empty() {
                 return true;
             }
@@ -4911,7 +4938,14 @@ impl<'a> CatchUpSearch<'a> {
             let index = card as usize;
             let sight = match pos.step() {
                 Step::Draw(_) if self.hand.contains(card) || self.sights.in_hand(card) => self.sights.hand[index],
-                Step::MyMove if !self.hand.contains(card) => self.sights.table[index],
+                Step::MyMove if !self.hand.contains(card) => {
+                    if terminal_target && (!self.sights.on_table(card)
+                        || self.sights.before_clear(&self.sights.table[index]))
+                    {
+                        continue;
+                    }
+                    self.sights.table[index]
+                }
                 Step::OppMove if !self.hand.contains(card) && self.sights.hand[index].count == 0
                     && self.sights.replayable_opp(card) => self.sights.table[index],
                 _ => continue,
@@ -5901,6 +5935,58 @@ mod tests {
         assert_eq!(a.played_coverage(), (40, 1));
         a.reset();
         assert_eq!(a.played_coverage(), (0, 0));
+    }
+
+    #[test]
+    fn empty_final_screen_recovers_the_last_observed_trick() {
+        let mut a = manual_turn();
+        a.pos.tricks = 19;
+        a.pos.deck_len = 0;
+        a.pos.opp_hand_len = 1;
+        a.pos.hand = [10].into_iter().collect();
+        a.pos.played = CardSet::FULL;
+        a.pos.played.remove(10);
+        a.pos.played.remove(12);
+        let played = Scene {
+            my_slot: Some(seen(10, 4.0)),
+            opp_slot: Some(seen(12, 4.0)),
+            ..Default::default()
+        };
+        let empty = Scene::default();
+        a.vision.sightings.update(&played);
+        a.vision.sightings.update(&empty);
+
+        a.finish_from_screen(&empty);
+
+        assert_eq!(a.pos.step(), Step::Over);
+        assert_eq!(a.pos.points, [21, 0]);
+        assert_eq!(a.tricks.len(), 1);
+        assert!(a.vision.gaps.is_empty());
+        assert!(matches!(a.rec.events.last(), Some(Event::Giocata { presa: 20, .. })));
+    }
+
+    #[test]
+    fn empty_final_screen_does_not_invent_an_unseen_reply() {
+        let mut a = manual_turn();
+        a.pos.tricks = 19;
+        a.pos.deck_len = 0;
+        a.pos.opp_hand_len = 1;
+        a.pos.hand = [10].into_iter().collect();
+        a.pos.played = CardSet::FULL;
+        a.pos.played.remove(10);
+        a.pos.played.remove(12);
+        let played = Scene { my_slot: Some(seen(10, 4.0)), ..Default::default() };
+        let empty = Scene::default();
+        a.vision.sightings.update(&played);
+        a.vision.sightings.update(&empty);
+        let events = a.rec.events.len();
+
+        a.finish_from_screen(&empty);
+
+        assert_eq!(a.pos.step(), Step::Over);
+        assert_eq!(a.pos.points, [0, 0]);
+        assert_eq!(a.rec.events.len(), events);
+        assert_eq!(a.vision.gaps.len(), 1);
     }
 
     #[test]

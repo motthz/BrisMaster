@@ -3224,7 +3224,11 @@ fn corner_covered(img: &Img, blob: &Blob, known: &[Found], card_l: f32, card_w: 
         let mut view = CardView::new(card, [0.0, 1.0], sim);
         view.partial = true;
         view.vis_cols = WHOLE;
-        view.styles = f_top.view.styles.clone();
+        // La scelta del mazzo ricalcola la somiglianza dai punteggi
+        // per stile: deve usare entrambe le porzioni visibili.
+        view.styles = f_top.view.styles.iter().zip(&f_side.view.styles)
+            .map(|(top, side)| std::array::from_fn(|c| (a_top * top[c] + a_side * side[c]) / (a_top + a_side)))
+            .collect();
         view.px = f_top.view.px;
         view.at = f_top.view.at;
         let score = sim.iter().copied().fold(f32::MIN, f32::max);

@@ -1391,6 +1391,7 @@ impl Assistant {
         }
         // Poi gli eventi dedotti da quello che si è visto, nell'ordine in cui il gioco li vuole.
         let before = self.history.len();
+        self.recover_next_trick_pair(scene);
         if let Some(c) = self.vision.confirm.as_ref().map(|c| (c.step, c.card)) {
             let s = &self.vision.sightings;
             let now_sure = match c.0 {
@@ -2447,6 +2448,50 @@ impl Assistant {
             }
         }
         self.record_recovered_moves(moves);
+        true
+    }
+
+    /// A mazzo finito la coppia successiva può escludere tutte le risposte
+    /// alla nostra apertura tranne una, prima di modificare lo storico.
+    fn recover_next_trick_pair(&mut self, scene: &Scene) -> bool {
+        let pos = self.pos;
+        let Some(opening) = pos.table else { return false };
+        if pos.deck_len != 0 || pos.step() != Step::OppMove || pos.hand.len() != 2
+            || !self.vision.gaps.is_empty() || pos.played.len() != 2 * u32::from(pos.tricks)
+            || scene.hand.len() != 1
+        {
+            return false;
+        }
+        let certain = |view: &CardView| view.best(CardSet::FULL)
+            .filter(|&(_, margin)| margin >= AUTO_MARGIN && !view.partial && !view.recovered_outline)
+            .map(|(card, _)| card);
+        let (Some(ours), Some(theirs), Some(held)) = (
+            scene.my_slot.as_ref().and_then(certain),
+            scene.opp_slot.as_ref().and_then(certain),
+            certain(&scene.hand[0]),
+        ) else { return false };
+        if ours == held || !pos.hand.contains(ours) || !pos.hand.contains(held) || pos.hand.contains(theirs) {
+            return false;
+        }
+        let s = &self.vision.sightings;
+        let old = s.table[opening as usize];
+        let ours_seen = s.my_side[ours as usize];
+        let theirs_seen = s.their_side[theirs as usize];
+        if old.count == 0 || old.last >= s.last_empty_table || ours_seen.first <= s.last_empty_table
+            || !ours_seen.stable_at(s.frame, 2, AUTO_MARGIN)
+            || !theirs_seen.stable_at(s.frame, 2, AUTO_MARGIN)
+            || theirs_seen.first < ours_seen.first
+        {
+            return false;
+        }
+        let mut replies = pos.allowed().iter().filter(|&reply| {
+            let mut trial = pos;
+            reply != theirs && trial.enter(reply).flatten().is_some()
+                && trial.leader == ME && trial.enter(ours).is_some()
+                && trial.enter(theirs).flatten().is_some()
+        });
+        let (Some(reply), None) = (replies.next(), replies.next()) else { return false };
+        self.record_recovered_moves(vec![reply, ours, theirs]);
         true
     }
 
@@ -4254,6 +4299,7 @@ impl Sighting {
 #[derive(Default, Clone)]
 struct Sightings {
     frame: u64,
+    last_empty_table: u64,
     /// Carte in tavola che l'utente ha detto sbagliate: la stessa lettura sbagliata (la presa di
     /// prima ancora in tavola) non le fa tornare "viste in tavola", se non si vedono chiaramente.
     doubted_table: Vec<Card>,
@@ -4357,6 +4403,7 @@ impl Sightings {
         }
         let table: Vec<&CardView> = [&scene.opp_slot, &scene.my_slot].into_iter().flatten().collect();
         if table.is_empty() {
+            self.last_empty_table = f;
             for c in self.closes.iter_mut().filter(|c| c.1 == 0 && f >= c.0) {
                 c.1 = f;
             }
@@ -4871,10 +4918,25 @@ impl Sightings {
                     .min()
             })
             .flatten();
+        // A mazzo finito anche una carta già in mano può aprire la presa dopo.
+        // La separazione richiede un tavolo vuoto dopo la nostra apertura.
+        let after_clear = pos.table.filter(|_| pos.deck_len == 0 && pos.leader == ME)
+            .filter(|&lead| {
+                let opening = self.table[lead as usize];
+                opening.count > 0 && opening.last < self.last_empty_table
+            })
+            .and_then(|_| pos.hand.iter().filter_map(|card| {
+                let sight = self.my_side[card as usize];
+                (sight.count >= 2 && sight.margin >= AUTO_MARGIN
+                    && sight.first > self.last_empty_table
+                    && self.hand[card as usize].last < sight.first
+                    && self.their_side[card as usize].count == 0).then_some(sight.first)
+            }).min());
         let candidates = (0..40u8)
             .filter(|&c| allowed.contains(c) && !self.in_hand(c) && !skip(c) && !self.before_clear(&self.opp_sight(c)))
             .filter(|&c| cut.is_none_or(|f| self.opp_sight(c).first < f))
-            .filter(|&c| my_next.is_none_or(|f| self.opp_sight(c).first < f));
+            .filter(|&c| my_next.is_none_or(|f| self.opp_sight(c).first < f))
+            .filter(|&c| after_clear.is_none_or(|f| self.opp_sight(c).first < f));
         if let Some(c) = candidates.clone().filter(|&c| {
             let sight = self.opp_sight(c);
             sight.sure() || (sight.count >= 1 && sight.margin >= AUTO_MARGIN && sight.last < self.frame)
@@ -6166,6 +6228,49 @@ mod tests {
         assert!(a.pos.played.contains(13));
         assert!(!a.pos.played.contains(12));
         assert!(a.vision.confirm.is_none());
+    }
+
+    #[test]
+    fn next_endgame_pair_only_completes_a_unique_missing_reply() {
+        for (remaining, trump, unique) in [(10, 10, true), (11, 0, false)] {
+            let mut a = manual_turn();
+            let unplayed: CardSet = [8, 12, 14, 22, 34, remaining].into_iter().collect();
+            a.pos = Position {
+                trump_card: Some(trump),
+                trump_card_owner: Some(OPP),
+                hand: [8, 22].into_iter().collect(),
+                played: CardSet::FULL.minus(unplayed),
+                table: Some(12),
+                deck_len: 0,
+                opp_hand_len: 3,
+                tricks: 17,
+                to_draw: 0,
+                ..a.pos
+            };
+            let opening = Scene { my_slot: Some(seen(12, 4.0)), ..Default::default() };
+            let empty = Scene::default();
+            a.vision.sightings.update(&opening);
+            a.vision.sightings.update(&empty);
+            let observed = Scene {
+                my_slot: Some(seen(22, 4.0)),
+                opp_slot: Some(seen(34, 4.0)),
+                hand: vec![seen(8, 4.0)],
+                ..Default::default()
+            };
+            a.vision.sightings.update(&observed);
+            assert!(!a.recover_next_trick_pair(&observed));
+            a.vision.sightings.update(&observed);
+            assert_eq!(a.recover_next_trick_pair(&observed), unique);
+            if unique {
+                assert_eq!(a.pos.tricks, 19);
+                assert_eq!(a.pos.points, [20, 0]);
+                assert!(a.pos.played.contains(14) && a.pos.played.contains(34));
+                assert!(a.vision.gaps.is_empty());
+            } else {
+                assert_eq!(a.pos.tricks, 17);
+                assert_eq!(a.pos.table, Some(12));
+            }
+        }
     }
 
     #[test]

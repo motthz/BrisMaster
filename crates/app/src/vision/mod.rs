@@ -222,6 +222,7 @@ struct Focus {
     opp: Option<[f32; 2]>,
     mine: Option<[f32; 2]>,
     samples: u32,
+    hand_y: Option<f32>,
     /// La disposizione salvata è già stata letta, e quando si è salvata l'ultima volta.
     loaded: bool,
     /// Letture di fila in cui la zona non bastava (un altro sito, la finestra spostata).
@@ -257,6 +258,19 @@ fn center(v: &CardView) -> [f32; 2] {
 fn place_table(scene: &mut Scene) {
     FOCUS.with(|f| {
         let mut f = f.borrow_mut();
+        if scene.hand.len() >= 2 {
+            f.hand_y = Some(scene.hand.iter().map(|v| center(v)[1]).sum::<f32>() / scene.hand.len() as f32);
+        }
+        if let ([v], Some(hand_y), Some(m), Some(o)) = (scene.hand.as_slice(), f.hand_y, f.mine, f.opp) {
+            let [x, y] = center(v);
+            let w = v.at[2] - v.at[0];
+            let h = v.at[3] - v.at[1];
+            let near = |p: [f32; 2]| (p[0]-x).abs() < 0.35*w && (p[1]-y).abs() < 0.25*h;
+            if f.samples >= 3 && y + 0.75*h < hand_y && near(m) != near(o) {
+                if near(m) && scene.my_slot.is_none() { scene.my_slot = scene.hand.pop(); }
+                else if near(o) && scene.opp_slot.is_none() { scene.opp_slot = scene.hand.pop(); }
+            }
+        }
         match (&scene.opp_slot, &scene.my_slot) {
             (Some(o), Some(m)) => {
                 let (co, cm) = (center(o), center(m));
@@ -270,7 +284,7 @@ fn place_table(scene: &mut Scene) {
             }
             (one_opp, one_mine) if one_opp.is_some() != one_mine.is_some() => {
                 let (Some(o), Some(m)) = (f.opp, f.mine) else { return };
-                if f.samples < 5 || ((o[0] - m[0]).abs() + (o[1] - m[1]).abs()) < 0.02 {
+                if f.samples == 0 || ((o[0] - m[0]).abs() + (o[1] - m[1]).abs()) < 0.02 {
                     return;
                 }
                 let v = one_opp.as_ref().or(one_mine.as_ref()).unwrap();
@@ -284,7 +298,7 @@ fn place_table(scene: &mut Scene) {
                 // stessa risoluzione può avere una carta lontana da entrambe.
                 if width <= 0.0 || height <= 0.0
                     || ((nearest[0] - c[0]) / width).powi(2)
-                        + ((nearest[1] - c[1]) / height).powi(2) > 1.0
+                        + ((nearest[1] - c[1]) / height).powi(2) > (if f.samples < 5 { 0.06 } else { 1.0 })
                 {
                     return;
                 }
@@ -662,7 +676,7 @@ const LOCATE_GAP: f32 = 1.5;
 
 /// Esito di una lettura dello schermo.
 pub enum Reading<S> {
-    Scene(S, u64),
+    Scene(S, u64, std::time::Instant),
     /// Nessun tavolo con carte sullo schermo.
     NoTable,
     Error(String),
@@ -1239,7 +1253,7 @@ impl<S: Located + Send + Clone + 'static> Reader<S> {
                                 if let Some((image, place, captured)) = live {
                                     follow(&found, &image, place, captured);
                                 }
-                                Reading::Scene(s, frame_id)
+                                Reading::Scene(s, frame_id, captured)
                             }
                             Ok(None) => {
                                 // Niente carte per un po': si torna a guardare tutto lo schermo.

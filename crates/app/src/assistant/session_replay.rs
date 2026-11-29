@@ -182,7 +182,7 @@ impl Session {
             }
             self.sequence += 1;
             if let Some(scene) = &self.last_scene {
-                Reading::Scene(scene.clone(), self.sequence)
+                Reading::Scene(scene.clone(), self.sequence, std::time::Instant::now())
             } else {
                 self.report.empty_reads += 1;
                 Reading::NoTable

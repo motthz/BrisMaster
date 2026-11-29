@@ -1,0 +1,3 @@
+﻿Punteggio (pareggio = ┬¢): 51.25%  (IC 95% sui mazzi: 48.47% - 54.03%, Elo +9)
+Punti medi del giocatore: 61.20 / 120
+secondi 7931

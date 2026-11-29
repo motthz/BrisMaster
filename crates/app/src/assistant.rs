@@ -1312,9 +1312,6 @@ impl Assistant {
                 self.recover_reply_after_gap(scene);
             }
         }
-        if self.vision.gap && self.pos.deck_len == 0 {
-            self.recover_own_opening_after_gap(scene);
-        }
         let mut settled = self.settle(scene);
         crate::vision::zones::enforce(&mut settled);
         let scene = &settled;

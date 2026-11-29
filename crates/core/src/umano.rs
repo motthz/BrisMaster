@@ -152,6 +152,29 @@ pub fn pesi_standard() -> [f32; N_F] {
     leggi_pesi(include_str!("../nets/umano.txt")).expect("pesi del bot umano inclusi")
 }
 
+/// Il bot umano come politica per la deduzione: probabilità ∝ exp(temp · punteggio).
+pub struct PoliticaUmana {
+    pub w: [f32; N_F],
+}
+
+impl PoliticaUmana {
+    pub fn standard() -> PoliticaUmana {
+        PoliticaUmana { w: pesi_standard() }
+    }
+}
+
+impl crate::infer::Politica for PoliticaUmana {
+    fn probs(&self, obs: &Observation, temp: f32, out: &mut [f32; 3]) -> usize {
+        let f = caratteristiche(obs);
+        let w: [f32; N_F] = std::array::from_fn(|k| self.w[k] * temp);
+        let p = probabilita(&w, &f);
+        for (i, x) in p.iter().enumerate() {
+            out[i] = *x as f32;
+        }
+        p.len()
+    }
+}
+
 pub struct BotUmano {
     pub w: [f32; N_F],
 }

@@ -26,7 +26,7 @@ use crate::persona::{Chameleon, Clock, Persona, Tilt};
 use briscola_core::style::Adapt;
 use briscola_core::humansim::HumanSimPlayer;
 use briscola_core::ai::*;
-use briscola_core::cards::Card;
+use briscola_core::cards::{Card, CardSet};
 use briscola_core::infer::{Belief, Exact, Log};
 use briscola_core::net::Net;
 use std::sync::{Arc, OnceLock};
@@ -108,6 +108,79 @@ struct Infer {
     rl_infer: Option<Arc<briscola_core::rl::RlNet>>,
     /// Spareggio: se le due mosse migliori sono entro questo margine di visite, sceglie la rete.
     rl_tie: Option<(Arc<briscola_core::rl::RlNet>, f64)>,
+    /// Fase 4: regola di gioco come spareggio sulla radice (`prova:regola=S12,margine=0.03`).
+    regola: Option<(String, f64)>,
+    /// Fase 4: con quale modello si deducono le carte avversarie (`prova:deduz=...`).
+    deduz: Deduz,
+    /// Temperatura del bot umano nella deduzione (`tumano=`), se diversa da quella della rete.
+    t_umano: Option<f32>,
+    /// Probabilità a posteriori che l'avversario sia una persona (con `deduz=tipi`).
+    post_umano: Option<f64>,
+    /// Il modello dell'avversario si usa solo se la probabilità "persona" supera questa soglia.
+    soglia_modello: Option<f64>,
+    /// Il modello dell'avversario si usa solo con il mazzo fra queste carte (`modmazzo=DA-A`).
+    mazzo_modello: Option<(u8, u8)>,
+    /// Radice dell'ultima ricerca (per gli insiemi di motori).
+    ultima_radice: Vec<RootChild>,
+    /// Fase 4: varianti della deduzione (`prova:saltaprime=,ultime=,...`).
+    vd: briscola_core::infer::VariantiDeduz,
+    /// Fase 4: escludi le mosse equivalenti dalla radice (`prova:equiv=1`).
+    equiv: bool,
+    /// Fase 4: le altre manopole (tempo, scelta finale, finali, mondi...).
+    ex: Extra,
+}
+
+/// Fase 4 di Massima 2.0: manopole a livello di mossa (vedi `bench/massima2/FASE4-IDEE.md`).
+#[derive(Clone, Debug, Default)]
+struct Extra {
+    /// Banca delle iterazioni risparmiate dallo stop anticipato: 1 alla mossa dopo, 2 alle mosse in dubbio.
+    banca: u8,
+    saldo: f64,
+    /// Moltiplicatori delle iterazioni: punti, lisci, fasi, prime, ignote, presto, tardi.
+    piu: Vec<String>,
+    /// Scelta finale: 1 visite+valore, 2 limite inferiore, 3 valore robusto.
+    finale: u8,
+    /// Ricerca rifatta se la carta scelta vale questo meno della migliore per valore.
+    rifai: Option<f64>,
+    /// Doppia ricerca con più di questi punti in gioco.
+    doppia: Option<u8>,
+    /// Mondi rinnovati a metà ricerca.
+    rimescola: bool,
+    /// Prima ricerca corta: se una carta ha già il 95% delle visite si ferma lì.
+    corta: Option<u32>,
+    /// Temperatura secondo il riconoscimento: (1 = se motore, 2 = se incerto, fattore).
+    tpost: Option<(u8, f32)>,
+    /// Dopo N mosse avversarie la deduzione usa solo il tipo più probabile.
+    tipimappa: Option<usize>,
+    /// 1 = più punti contro persone quando avanti, 2 = meno punti contro motori.
+    vspunti: u8,
+    /// Rumore: 1 prima mossa, 2 aperture, 3 strategia mista a tre carte nelle aperture.
+    rumore: u8,
+    /// A vittoria o sconfitta certa gioca per i punti.
+    certi: bool,
+    /// Con 61 punti fatti, ricerca corta (solo i punti contano).
+    vinta: bool,
+    /// Mondi: 1 a giro, 2 stratificati per briscole, 3 per carichi.
+    mondi: u8,
+    /// Quota di mondi uniformi mescolati ai dedotti.
+    uniformi: f64,
+    /// Alpha-mu: (M, mazzo massimo).
+    alfamu: Option<(u8, u8)>,
+    cfr: Option<crate::finali::OpzCfr>,
+}
+
+/// Modello della deduzione (fase 4 di Massima 2.0, idee con il bot umano).
+#[derive(Clone, Copy, PartialEq)]
+enum Deduz {
+    Rete,
+    Umano,
+    /// Miscela rete/bot umano con questo peso del bot umano.
+    Miscela(f32),
+    /// Riconoscimento rete contro bot umano con questa probabilità iniziale "persona".
+    Tipi(f64),
+    /// Bot umano con il mazzo ad almeno 20 carte, rete dopo (`umano-prima`), o il contrario.
+    UmanoPrima,
+    RetePrima,
 }
 
 /// Varianti del giocatore per le prove delle idee (`prova:CHIAVE=VALORE,...@GIOCATORE`).
@@ -255,6 +328,8 @@ impl Agent for Infer {
         self.log = Log::default();
         self.search.rl_hist.clear();
         self.me = None;
+        self.post_umano = None;
+        self.ex.saldo = 0.0;
         if self.exact.is_some() {
             self.exact = Some(Exact::default());
         }
@@ -270,7 +345,9 @@ impl Agent for Infer {
         }
         // Il modello dell'avversario decide da ciò che vede lui nel mondo campionato.
         let alpha = self.model.as_ref().map_or(0.0, |(_, a)| *a);
-        let mut play_model = self.model.as_mut().map(|(m, _)| move |w: &Game, r: &mut SmallRng| m.choose(&Observation::of(w, w.to_move()), r));
+        let usa_modello = self.soglia_modello.is_none_or(|s| self.post_umano.unwrap_or(0.0) >= s)
+            && self.mazzo_modello.is_none_or(|(lo, hi)| (lo..=hi).contains(&obs.deck_len));
+        let mut play_model = self.model.as_mut().filter(|_| usa_modello).map(|(m, _)| move |w: &Game, r: &mut SmallRng| m.choose(&Observation::of(w, w.to_move()), r));
         // Stile riconosciuto: con la probabilità dei modelli umani l'avversario gioca come uno di
         // loro (estratto secondo il suo peso), altrimenti come un giocatore forte.
         let (mut adapt_alpha, mut weights) = (0.0, Vec::new());
@@ -296,6 +373,9 @@ impl Agent for Infer {
         // A mazzo vuoto le carte avversarie sono note: non c'è niente da dedurre.
         let opp_hand = g.hands[1 - me as usize];
         let oracle = self.oracle.is_some_and(|m| m.holds(&obs));
+        let n_belief = if self.ex.rimescola { 2 } else { 1 };
+        let mut beliefs: Vec<Option<Belief>> = Vec::new();
+        for _ in 0..n_belief {
         let belief = if obs.deck_len == 0 || oracle {
             None
         } else {
@@ -310,19 +390,101 @@ impl Agent for Infer {
                         0..=12 => self.temp * self.opts.temp_late as f32,
                         _ => self.temp,
                     };
-                    match &self.rl_infer {
-                        Some(net) => Belief::infer_rl(&obs, &self.log.events, net, &self.search.rl_hist, t, self.floor, self.pool, rng),
-                        None => Belief::infer(&obs, &self.log.events, &self.policy, t, self.floor, self.pool, rng),
+                    let t = match (self.ex.tpost, self.post_umano) {
+                        (Some((1, x)), Some(p)) if p < 0.2 => t * x,
+                        (Some((2, x)), Some(p)) if (0.2..=0.8).contains(&p) => t * x,
+                        _ => t,
+                    };
+                    let umano = briscola_core::umano::PoliticaUmana::standard();
+                    let tu = self.t_umano.unwrap_or(t);
+                    // Il bot umano a temperatura propria: si riscalano i suoi pesi.
+                    let umano = briscola_core::umano::PoliticaUmana { w: std::array::from_fn(|k| umano.w[k] * tu / t.max(1e-6)) };
+                    let deduz = match self.deduz {
+                        Deduz::UmanoPrima if obs.deck_len >= 20 => Deduz::Umano,
+                        Deduz::UmanoPrima => Deduz::Rete,
+                        Deduz::RetePrima if obs.deck_len >= 20 => Deduz::Rete,
+                        Deduz::RetePrima => Deduz::Umano,
+                        d => d,
+                    };
+                    match (&self.rl_infer, deduz) {
+                        (Some(net), _) => Belief::infer_rl(&obs, &self.log.events, net, &self.search.rl_hist, t, self.floor, self.pool, rng),
+                        (None, Deduz::Umano) => Belief::infer_var(&obs, &self.log.events, &umano, t, self.floor, self.pool, rng, &self.vd),
+                        (None, Deduz::Miscela(w)) => {
+                            let m = briscola_core::infer::Miscela { a: &*self.policy, b: &umano, peso: w };
+                            Belief::infer_var(&obs, &self.log.events, &m, t, self.floor, self.pool, rng, &self.vd)
+                        }
+                        (None, Deduz::Tipi(prior)) => {
+                            let (b, post) = Belief::infer_tipi(&obs, &self.log.events, &*self.policy, &umano, prior, t, self.floor, self.pool, rng);
+                            self.post_umano = Some(post);
+                            let mosse_avv = (obs.played.len() as usize + obs.table.is_some() as usize) / 2;
+                            match self.ex.tipimappa {
+                                Some(k) if mosse_avv >= k && post >= 0.5 => Belief::infer_var(&obs, &self.log.events, &umano, t, self.floor, self.pool, rng, &self.vd),
+                                Some(k) if mosse_avv >= k => Belief::infer_var(&obs, &self.log.events, &*self.policy, t, self.floor, self.pool, rng, &self.vd),
+                                _ => b,
+                            }
+                        }
+                        (None, _) => Belief::infer_var(&obs, &self.log.events, &*self.policy, t, self.floor, self.pool, rng, &self.vd),
                     }
                 }
             })
         };
-        let world = |r: &mut SmallRng| match &belief {
-            Some(b) => obs.determinize_given(b.sample(r), r),
-            None if oracle => obs.determinize_given(opp_hand, r),
-            None => obs.determinize(r),
+        beliefs.push(belief);
+        }
+        let belief = beliefs.swap_remove(0);
+        let belief2 = beliefs.pop();
+        // Mondi: dalla deduzione, a giro o stratificati, con una quota di mani uniformi.
+        let ex = self.ex.clone();
+        let giro: Vec<CardSet> = match (&belief, ex.mondi) {
+            (Some(b), 1..=3) => {
+                let mut v: Vec<CardSet> = (0..2000).map(|_| b.sample(rng)).collect();
+                let trump = obs.trump;
+                match ex.mondi {
+                    2 => v.sort_by_key(|h| h.iter().filter(|&c| briscola_core::cards::suit(c) == trump).count()),
+                    3 => v.sort_by_key(|h| h.iter().filter(|&c| briscola_core::cards::points(c) >= 10).count()),
+                    _ => {}
+                }
+                if ex.mondi >= 2 {
+                    // Stratificato: si prende un elemento per strato scorrendo a passo fisso.
+                    let n = v.len();
+                    v = (0..n).map(|i| v[(i * 997) % n]).collect();
+                }
+                v
+            }
+            _ => Vec::new(),
+        };
+        let contatore = std::cell::Cell::new(0usize);
+        let meta = (self.search.iterations / 2) as usize;
+        let world = |r: &mut SmallRng| {
+            let i = contatore.get();
+            contatore.set(i + 1);
+            if ex.uniformi > 0.0 && !oracle && rand::Rng::gen::<f64>(r) < ex.uniformi {
+                return obs.determinize(r);
+            }
+            if !giro.is_empty() {
+                return obs.determinize_given(giro[i % giro.len()], r);
+            }
+            let b = match (&belief2, i > meta) {
+                (Some(b2), true) => b2.as_ref(),
+                _ => belief.as_ref(),
+            };
+            match b {
+                Some(b) => obs.determinize_given(b.sample(r), r),
+                None if oracle => obs.determinize_given(opp_hand, r),
+                None => obs.determinize(r),
+            }
         };
         let o = self.opts;
+        self.ultima_radice.clear();
+        self.search.var.escludi = if self.equiv { equivalenti(&obs) } else { Default::default() };
+        if let Some((m, d)) = ex.alfamu.filter(|&(_, d)| obs.deck_len <= d) {
+            let _ = d;
+            let mondi: Vec<Game> = (0..32).map(|_| world(rng)).collect();
+            return crate::finali::alpha_mu(&mondi, me, m);
+        }
+        if let Some(opz) = ex.cfr.filter(|o| obs.deck_len <= o.mazzo) {
+            let mut w = |r: &mut SmallRng| if opz.pesata { world(r) } else { obs.determinize(r) };
+            return crate::finali::cfr(opz, me, &mut w, rng);
+        }
         // Finale e pre-finale esatti: per ogni mondo (pesato dalla deduzione) il risolutore.
         if (o.solve0 && obs.deck_len == 0) || (o.prefin > 0 && obs.deck_len > 0 && obs.deck_len <= o.prefin) {
             let worlds = if obs.deck_len == 0 { 1 } else { o.prefin_worlds };
@@ -351,6 +513,27 @@ impl Agent for Infer {
         if obs.played.is_empty() && obs.table.is_none() && obs.points == [0, 0] {
             mult *= o.first_mult;
         }
+        let in_gioco = obs.table.map_or(0, briscola_core::cards::points) + obs.hand.iter().map(briscola_core::cards::points).max().unwrap_or(0);
+        for f in &ex.piu {
+            mult *= match f.as_str() {
+                "punti" if in_gioco >= 10 => 2.0,
+                "lisci" if obs.hand.iter().all(|c| briscola_core::cards::points(c) == 0 && briscola_core::cards::suit(c) != obs.trump) => 0.5,
+                "fasi" if (4..=10).contains(&obs.deck_len) => 2.0,
+                "fasi" if obs.deck_len >= 30 => 0.5,
+                "prime" if obs.played.len() < 4 => 2.0,
+                "ignote" => {
+                    let ignote = 40 - obs.played.len() - obs.hand.len() - obs.table.is_some() as u32 - (obs.deck_len > 0) as u32;
+                    (ignote as f64 / 20.0).clamp(0.5, 2.0)
+                }
+                "presto" if obs.deck_len >= 24 => 0.5,
+                "tardi" if obs.deck_len <= 10 => 2.0,
+                _ => 1.0,
+            };
+        }
+        if ex.vinta && obs.points[me as usize] > 60 {
+            mult *= 0.1;
+        }
+        let banca = if ex.banca == 1 { std::mem::take(&mut self.ex.saldo) } else { 0.0 };
         // Rischio secondo il punteggio: avanti conta solo vincere, sotto contano di più i punti.
         let base_pts = self.search.pts_div;
         let (mine, theirs) = (obs.points[me as usize], obs.points[1 - me as usize]);
@@ -360,9 +543,17 @@ impl Agent for Infer {
         if o.behind && mine < theirs {
             self.search.pts_div = base_pts / 4.0;
         }
+        let persona = self.post_umano.unwrap_or(1.0) >= 0.5;
+        if ex.vspunti == 1 && persona && mine > theirs {
+            self.search.pts_div = base_pts / 2.0;
+        }
+        if ex.vspunti == 2 && !persona {
+            self.search.pts_div = base_pts * 2.0;
+        }
         let trees = o.trees.max(1);
         let first = if o.doubt { 0.7 } else { 1.0 };
-        self.search.iterations = ((base_iters as f64 * mult * first) as u32 / trees).max(1);
+        self.search.iterations = (((base_iters as f64 * mult * first + banca) as u32) / trees).max(1);
+        let previste = self.search.iterations as f64 * trees as f64;
         let mut root: Vec<RootChild> = Vec::new();
         let mut run = |search: &IsmctsPlayer, root: &mut Vec<RootChild>, rng: &mut SmallRng| {
             for _ in 0..trees {
@@ -380,7 +571,48 @@ impl Agent for Infer {
                 }
             }
         };
-        run(&self.search, &mut root, rng);
+        if let Some(k) = ex.corta {
+            // Ricerca corta prima: se una carta ha già il 95% delle visite basta.
+            let tutte = self.search.iterations;
+            self.search.iterations = (k / trees).max(1);
+            run(&self.search, &mut root, rng);
+            let tot: f64 = root.iter().map(|c| c.visits).sum();
+            let most = root.iter().map(|c| c.visits).fold(0.0, f64::max);
+            self.search.iterations = tutte.saturating_sub(k / trees).max(1);
+            if most < 0.95 * tot {
+                run(&self.search, &mut root, rng);
+            }
+        } else {
+            run(&self.search, &mut root, rng);
+        }
+        let usate: f64 = root.iter().map(|c| c.visits).sum();
+        let dubbio = |root: &Vec<RootChild>| {
+            let mut v: Vec<f64> = root.iter().map(|c| c.visits).collect();
+            v.sort_by(|a, b| b.partial_cmp(a).unwrap());
+            v.len() > 1 && v[1] > 0.8 * v[0]
+        };
+        if ex.banca > 0 {
+            self.ex.saldo += (previste - usate).max(0.0);
+            if ex.banca == 2 && self.ex.saldo > 0.0 && dubbio(&root) {
+                let tutte = self.search.iterations;
+                self.search.iterations = ((self.ex.saldo.min(base_iters as f64)) as u32 / trees).max(1);
+                self.ex.saldo -= self.search.iterations as f64 * trees as f64;
+                self.ex.saldo = self.ex.saldo.max(0.0);
+                run(&self.search, &mut root, rng);
+                self.search.iterations = tutte;
+            }
+        }
+        if ex.doppia.is_some_and(|d| in_gioco > d) {
+            run(&self.search, &mut root, rng);
+        }
+        if let Some(x) = ex.rifai {
+            let most = root.iter().map(|c| c.visits).fold(0.0, f64::max);
+            let scelta = root.iter().find(|c| c.visits == most).unwrap();
+            let vmax = root.iter().filter(|c| c.visits >= 0.1 * most).map(|c| c.reward / c.visits).fold(f64::MIN, f64::max);
+            if vmax - scelta.reward / scelta.visits > x {
+                run(&self.search, &mut root, rng);
+            }
+        }
         if o.doubt {
             // Mossa in dubbio (le due migliori quasi alla pari): si cerca ancora.
             let mut v: Vec<f64> = root.iter().map(|c| c.visits).collect();
@@ -391,6 +623,7 @@ impl Agent for Infer {
         }
         self.search.iterations = base_iters;
         self.search.pts_div = base_pts;
+        self.ultima_radice = root.clone();
         if o.vary > 0.0 {
             let most = root.iter().map(|c| c.visits).fold(0.0, f64::max);
             let near: Vec<Card> = root.iter().filter(|c| c.visits >= o.vary * most).map(|c| c.card).collect();
@@ -404,6 +637,80 @@ impl Agent for Infer {
                 .max_by(|a, b| (a.reward / a.visits).partial_cmp(&(b.reward / b.visits)).unwrap())
                 .unwrap()
                 .card;
+        }
+        if ex.certi {
+            let tot: f64 = root.iter().map(|c| c.visits).sum();
+            let vinte: f64 = root.iter().map(|c| c.wins).sum::<f64>() / tot.max(1.0);
+            if vinte > 0.999 || vinte < 0.001 {
+                return root.iter().max_by(|a, b| (a.points / a.visits).partial_cmp(&(b.points / b.visits)).unwrap()).unwrap().card;
+            }
+        }
+        if ex.finale > 0 {
+            let most = root.iter().map(|c| c.visits).fold(0.0, f64::max);
+            let media = |c: &RootChild| c.reward / c.visits.max(1.0);
+            let err = |c: &RootChild| {
+                let m = (c.wins / c.visits.max(1.0)).clamp(0.0, 1.0);
+                (m * (1.0 - m) / c.visits.max(1.0)).sqrt()
+            };
+            let scelta = match ex.finale {
+                1 => {
+                    let best = root.iter().find(|c| c.visits == most).unwrap();
+                    root.iter()
+                        .filter(|c| c.visits >= 0.5 * most && media(c) > media(best) + 0.02)
+                        .max_by(|a, b| media(a).partial_cmp(&media(b)).unwrap())
+                        .unwrap_or(best)
+                }
+                2 => root.iter().filter(|c| c.visits >= 0.05 * most).max_by(|a, b| (media(a) - 2.0 * err(a)).partial_cmp(&(media(b) - 2.0 * err(b))).unwrap()).unwrap(),
+                _ => root.iter().filter(|c| c.visits >= 0.05 * most).max_by(|a, b| (media(a) - 0.5 * err(a) * a.visits.sqrt() / 10.0).partial_cmp(&(media(b) - 0.5 * err(b) * b.visits.sqrt() / 10.0)).unwrap()).unwrap(),
+            };
+            return scelta.card;
+        }
+        if ex.rumore > 0 {
+            let most = root.iter().map(|c| c.visits).fold(0.0, f64::max);
+            let prima = obs.played.is_empty() && obs.table.is_none();
+            let apre = obs.table.is_none();
+            let near: Vec<&RootChild> = match ex.rumore {
+                1 if prima => root.iter().filter(|c| c.visits >= 0.95 * most).collect(),
+                2 if apre => root.iter().filter(|c| c.visits >= 0.99 * most).collect(),
+                3 if apre => {
+                    let mut v: Vec<&RootChild> = root.iter().filter(|c| c.visits >= 0.9 * most).collect();
+                    v.sort_by(|a, b| b.visits.partial_cmp(&a.visits).unwrap());
+                    v.truncate(3);
+                    v
+                }
+                _ => Vec::new(),
+            };
+            if near.len() > 1 {
+                if ex.rumore == 3 {
+                    let w: Vec<f64> = near.iter().map(|c| c.visits).collect();
+                    let d = rand::distributions::WeightedIndex::new(&w).unwrap();
+                    return near[d.sample(rng)].card;
+                }
+                return near[rand::Rng::gen_range(rng, 0..near.len())].card;
+            }
+        }
+        if let Some((id, margine)) = &self.regola {
+            let rete = {
+                let mut p = [0f32; 3];
+                let n = self.policy.policy(&obs, 1.0, &mut p);
+                obs.hand.iter().zip(p[..n].iter().copied()).collect()
+            };
+            let umano = {
+                let f = briscola_core::umano::caratteristiche(&obs);
+                let p = briscola_core::umano::probabilita(&briscola_core::umano::pesi_standard(), &f);
+                f.iter().map(|x| x.0).zip(p).collect()
+            };
+            let cx = crate::regole::Contesto {
+                obs: &obs,
+                log: &self.log.events,
+                root: &root,
+                possibili: crate::regole::possibili(&obs),
+                belief: belief.as_ref(),
+                rete,
+                umano,
+                post_umano: self.post_umano,
+            };
+            return crate::regole::spareggio(id, *margine, &cx, rng);
         }
         if let Some((net, margin)) = &self.rl_tie {
             // Mossa in dubbio (le due più visitate entro il margine): decide la rete auto-allenata.
@@ -734,6 +1041,16 @@ fn make_infer(rest: &str, spec: &str) -> Result<Infer, String> {
         opts: Opts::default(),
         rl_infer: None,
         rl_tie: None,
+        regola: None,
+        deduz: Deduz::Rete,
+        t_umano: None,
+        post_umano: None,
+        soglia_modello: None,
+        mazzo_modello: None,
+        ultima_radice: Vec::new(),
+        vd: Default::default(),
+        equiv: false,
+        ex: Extra::default(),
     })
 }
 
@@ -810,7 +1127,172 @@ fn make_searcher(spec: &str) -> Result<Infer, String> {
                 "sotto" => a.opts.behind = v == "1",
                 "modello" => model = Some((v.replace(';', ":"), model.map_or(0.3, |m| m.1))),
                 "alfa" => model = Some((model.map_or(String::new(), |m| m.0), num()?)),
+                "deduz" => a.deduz = match v {
+                    "rete" => Deduz::Rete,
+                    "umano" => Deduz::Umano,
+                    "umano-prima" => Deduz::UmanoPrima,
+                    "rete-prima" => Deduz::RetePrima,
+                    x if x.starts_with("miscela") => Deduz::Miscela(x[7..].parse().map_err(|_| format!("serve miscelaPESO, non '{x}'"))?),
+                    x if x.starts_with("tipi") => Deduz::Tipi(x[4..].parse().map_err(|_| format!("serve tipiPRIOR, non '{x}'"))?),
+                    x => return Err(format!("deduzione sconosciuta '{x}'")),
+                },
+                "tumano" => a.t_umano = Some(num()? as f32),
+                "soglia" => a.soglia_modello = Some(num()?),
+                "entrambi" => a.search.model_both = v == "1",
+                "modmazzo" => {
+                    let (x, y) = v.split_once('-').ok_or(format!("serve modmazzo=DA-A, non '{v}'"))?;
+                    a.mazzo_modello = Some((x.parse().map_err(|_| "modmazzo")?, y.parse().map_err(|_| "modmazzo")?));
+                }
+                "regola" => a.regola = Some((v.to_string(), a.regola.as_ref().map_or(0.03, |r| r.1))),
+                "margine" => a.regola.as_mut().ok_or("margine va dopo regola")?.1 = num()?,
                 "fiducia" => a.adapt.as_mut().ok_or("fiducia vale solo con adatta:")?.scale = num()?,
+                // Fase 4: varianti della ricerca.
+                "sel" | "selmio" | "selavv" => {
+                    let x = match v {
+                        "ucb" => Selez::Ucb,
+                        "tuned" => Selez::Tuned,
+                        "ucbv" => Selez::UcbV,
+                        "thompson" => Selez::Thompson,
+                        "exp3" => Selez::Exp3,
+                        x => return Err(format!("selezione sconosciuta '{x}'")),
+                    };
+                    if k != "selavv" {
+                        a.search.var.sel_mio = x;
+                    }
+                    if k != "selmio" {
+                        a.search.var.sel_avv = x;
+                    }
+                }
+                "smooth" => a.search.var.smooth = num()?,
+                "smoothcala" => a.search.var.smooth_cala = v == "1",
+                "radice" => {
+                    a.search.var.radice = match v {
+                        "ucb" => Radice::Ucb,
+                        "dimezza" => Radice::Dimezza,
+                        "gumbel" => Radice::Gumbel,
+                        "uniforme" => Radice::Uniforme,
+                        x if x.starts_with("duefasi") => Radice::DueFasi(x[7..].parse().map_err(|_| format!("serve duefasiK, non '{x}'"))?),
+                        x => return Err(format!("radice sconosciuta '{x}'")),
+                    }
+                }
+                "rave" => a.search.var.rave = num()?,
+                "premio" => {
+                    a.search.var.ricompensa = match v {
+                        "normale" => Ricompensa::Normale,
+                        "largo" => Ricompensa::BonusLargo,
+                        "distanza" => Ricompensa::Distanza,
+                        "bilico" => Ricompensa::InBilico,
+                        "logistica" => Ricompensa::Logistica,
+                        "puntifine" => Ricompensa::PuntiFine,
+                        x if x.starts_with("pari") => Ricompensa::Pari(x[4..].parse().map_err(|_| format!("serve pariX, non '{x}'"))?),
+                        x => return Err(format!("premio sconosciuto '{x}'")),
+                    }
+                }
+                "maxmax" => a.search.var.backup_max = num()?,
+                "prof" => a.search.var.max_prof = num()? as u8,
+                "simul" => {
+                    a.search.var.simul = match v {
+                        "aperte" => Simul::Aperte,
+                        "rete" => Simul::Rete,
+                        "reteavv" => Simul::ReteAvv,
+                        x if x.starts_with("reteprime") => Simul::RetePrime(x[9..].parse().map_err(|_| format!("serve reteprimeN, non '{x}'"))?),
+                        x => return Err(format!("simulazione sconosciuta '{x}'")),
+                    }
+                }
+                "foglie" => a.search.var.foglie = num()? as u8,
+                "allarga" => a.search.var.allarga = num()?,
+                "ucbmio" => a.search.var.ucb_mio = Some(num()?),
+                "ucbavv" => a.search.var.ucb_avv = Some(num()?),
+                "ucbradice" => a.search.var.ucb_radice = Some(num()?),
+                "ucbfondo" => a.search.var.ucb_fondo = Some(num()?),
+                "stop" => a.search.var.stop = num()?,
+                "stopsicuro" => a.search.var.stop_sicuro = Some(num()?),
+                "tempo" => {
+                    a.search.var.tempo_ms = num()? as u32;
+                    a.search.iterations = 50_000_000;
+                }
+                "espandirete" => a.search.var.espandi_rete = v == "1",
+                "espandiumano" => a.search.var.espandi_umano = v == "1",
+                "avvmano" => a.search.var.avv_mano = v == "1",
+                "miomano" => a.search.var.mio_mano = v == "1",
+                "quando" => {
+                    a.search.var.model_quando = match v {
+                        "sempre" => 0,
+                        "apre" => 1,
+                        "risponde" => 2,
+                        "liscio" => 3,
+                        x => return Err(format!("quando sconosciuto '{x}'")),
+                    }
+                }
+                "equiv" => a.equiv = v == "1",
+                "banca" => a.ex.banca = num()? as u8,
+                "piu" => a.ex.piu = v.split('+').map(String::from).collect(),
+                "finale" => {
+                    a.ex.finale = match v {
+                        "vv" => 1,
+                        "lcb" => 2,
+                        "robusto" => 3,
+                        x => return Err(format!("scelta finale sconosciuta '{x}'")),
+                    }
+                }
+                "rifai" => a.ex.rifai = Some(num()?),
+                "doppia" => a.ex.doppia = Some(num()? as u8),
+                "rimescola" => a.ex.rimescola = v == "1",
+                "corta" => a.ex.corta = Some(num()? as u32),
+                "tmotore" => a.ex.tpost = Some((1, num()? as f32)),
+                "tincerto" => a.ex.tpost = Some((2, num()? as f32)),
+                "tipimappa" => a.ex.tipimappa = Some(num()? as usize),
+                "vspunti" => a.ex.vspunti = num()? as u8,
+                "rumore" => {
+                    a.ex.rumore = match v {
+                        "prima" => 1,
+                        "aperture" => 2,
+                        "misto" => 3,
+                        x => return Err(format!("rumore sconosciuto '{x}'")),
+                    }
+                }
+                "certi" => a.ex.certi = v == "1",
+                "vinta" => a.ex.vinta = v == "1",
+                "campioni" => {
+                    a.ex.mondi = match v {
+                        "giro" => 1,
+                        "briscole" => 2,
+                        "carichi" => 3,
+                        x => return Err(format!("mondi sconosciuti '{x}'")),
+                    }
+                }
+                "uniformi" => a.ex.uniformi = num()?,
+                "alfamu" => {
+                    let (m, d) = v.split_once('-').ok_or(format!("serve alfamu=M-MAZZO, non '{v}'"))?;
+                    a.ex.alfamu = Some((m.parse().map_err(|_| "alfamu")?, d.parse().map_err(|_| "alfamu")?));
+                }
+                "cfr" => {
+                    // cfr=MAZZO-ITERAZIONI[-piu][-pesata][-argmax]
+                    let parti: Vec<&str> = v.split('-').collect();
+                    let n = |i: usize| parti.get(i).and_then(|x| x.parse().ok()).ok_or(format!("serve cfr=MAZZO-ITERAZIONI[-piu][-pesata][-argmax], non '{v}'"));
+                    a.ex.cfr = Some(crate::finali::OpzCfr {
+                        mazzo: n(0)? as u8,
+                        iterazioni: n(1)?,
+                        piu: parti.contains(&"piu"),
+                        pesata: parti.contains(&"pesata"),
+                        argmax: parti.contains(&"argmax"),
+                    });
+                }
+                // Fase 4: varianti della deduzione.
+                "saltaprime" => a.vd.salta_prime = num()? as usize,
+                "ultime" => a.vd.ultime = Some(num()? as usize),
+                "tapre" => a.vd.t_apre = num()? as f32,
+                "trisp" => a.vd.t_risp = num()? as f32,
+                "vecchie" => {
+                    let (x, y) = v.split_once('-').ok_or(format!("serve vecchie=N-PESO, non '{v}'"))?;
+                    a.vd.vecchie = Some((x.parse().map_err(|_| "vecchie")?, y.parse().map_err(|_| "vecchie")?));
+                }
+                "pencarico" => a.vd.pen_carico = num()? as f32,
+                "penregalo" => a.vd.pen_regalo = num()? as f32,
+                "potenza" => a.vd.potenza = num()? as f32,
+                "taglia" => a.vd.taglia = num()?,
+                "tetto" => a.vd.tetto = num()?,
+                "limita" => a.vd.limita = num()?,
                 other => return Err(format!("opzione sconosciuta: {other}")),
             }
         }
@@ -860,8 +1342,66 @@ fn make_searcher(spec: &str) -> Result<Infer, String> {
     }
 }
 
+/// Fase 4: più motori insieme. `insieme:A|B|...` somma le quote di visite di ogni motore;
+/// `voto:N:SPEC` fa N ricerche indipendenti e gioca la carta scelta più spesso (a parità,
+/// quella con più quota di visite).
+struct Insieme {
+    motori: Vec<Infer>,
+    voto: bool,
+}
+
+impl Agent for Insieme {
+    fn name(&self) -> String {
+        let nomi: Vec<String> = self.motori.iter().map(|m| m.name()).collect();
+        if self.voto {
+            format!("Voto di {} ricerche: {}", self.motori.len(), nomi[0])
+        } else {
+            format!("Insieme di motori: {}", nomi.join(" + "))
+        }
+    }
+    fn start(&mut self, order: &[Card], first: u8) {
+        self.motori.iter_mut().for_each(|m| m.start(order, first));
+    }
+    fn observe(&mut self, c: Card) {
+        self.motori.iter_mut().for_each(|m| m.observe(c));
+    }
+    fn choose(&mut self, g: &Game, me: u8, rng: &mut SmallRng) -> Card {
+        let mut quota: Vec<(Card, f64, u32)> = g.hands[me as usize].iter().map(|c| (c, 0.0, 0)).collect();
+        let mut prima = None;
+        for m in self.motori.iter_mut() {
+            let mut r = SmallRng::seed_from_u64(rand::Rng::gen(rng));
+            let c = m.choose(g, me, &mut r);
+            prima.get_or_insert(c);
+            let tot: f64 = m.ultima_radice.iter().map(|x| x.visits).sum();
+            for x in &m.ultima_radice {
+                if let Some(q) = quota.iter_mut().find(|q| q.0 == x.card) {
+                    q.1 += x.visits / tot.max(1.0);
+                }
+            }
+            if let Some(q) = quota.iter_mut().find(|q| q.0 == c) {
+                q.2 += 1;
+            }
+        }
+        if quota.iter().all(|q| q.1 == 0.0) {
+            return prima.unwrap();
+        }
+        let chiave = |q: &(Card, f64, u32)| if self.voto { q.2 as f64 * 1000.0 + q.1 } else { q.1 };
+        quota.iter().max_by(|a, b| chiave(a).partial_cmp(&chiave(b)).unwrap()).unwrap().0
+    }
+}
+
 /// Crea un giocatore da SPEC, anche di una versione rilasciata (`vX.Y.Z/SPEC`).
 pub fn make_agent(spec: &str) -> Result<Box<dyn Agent>, String> {
+    if let Some(rest) = spec.strip_prefix("insieme:") {
+        let motori = rest.split('|').map(make_searcher).collect::<Result<Vec<_>, _>>()?;
+        return Ok(Box::new(Insieme { motori, voto: false }));
+    }
+    if let Some(rest) = spec.strip_prefix("voto:") {
+        let (n, inner) = rest.split_once(':').ok_or(format!("serve voto:N:SPEC, non '{spec}'"))?;
+        let n: usize = n.parse().map_err(|_| format!("numero non valido in '{spec}'"))?;
+        let motori = (0..n).map(|_| make_searcher(inner)).collect::<Result<Vec<_>, _>>()?;
+        return Ok(Box::new(Insieme { motori, voto: true }));
+    }
     if let Some(rest) = spec.strip_prefix("rlcerca:") {
         return crate::rl_agent::make_search(rest, policy_net()?); // rete + ricerca: rlcerca:FILE:MONDI[:PROFONDITA]
     }
@@ -1032,4 +1572,26 @@ mod tests {
         assert_eq!(Moment::parse("prefinale"), Some(Moment::Prefinale));
         assert!(make_agent("boh").is_err());
     }
+}
+
+/// Fase 4 (M29): carte della mano equivalenti a una più debole della stessa mano (stesso seme,
+/// stessi punti, e tutte le carte fra le due già giocate o in mano): si cerca solo la più debole.
+fn equivalenti(obs: &Observation) -> CardSet {
+    use briscola_core::cards::{make, points, strength, suit};
+    let gone = obs.played.union(obs.hand);
+    let mut out = CardSet::default();
+    let hand = obs.hand.to_vec();
+    for &a in &hand {
+        for &b in &hand {
+            if a == b || suit(a) != suit(b) || points(a) != points(b) || strength(a) <= strength(b) || out.contains(b) {
+                continue;
+            }
+            let between = (0..10u8).map(|r| make(suit(a), r)).filter(|&c| strength(c) > strength(b) && strength(c) < strength(a));
+            if between.clone().all(|c| gone.contains(c)) && obs.table.map_or(true, |t| !between.clone().any(|c| c == t)) {
+                out.insert(a);
+                break;
+            }
+        }
+    }
+    out
 }

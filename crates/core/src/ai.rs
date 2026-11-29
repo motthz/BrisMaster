@@ -251,6 +251,138 @@ struct Node {
     ov: f64,
     oa: f64,
     orw: f64,
+    /// Fase 4: somma dei quadrati delle ricompense, stima EXP3, statistiche AMAF (RAVE) e chiave
+    /// della mano di chi ha giocato (nodi divisi per mano).
+    sq: f64,
+    ex: f64,
+    an: f64,
+    ar: f64,
+    key: u64,
+}
+
+impl Node {
+    fn nuovo(card: Card, mover: u8, avail: f64, oa: f64, key: u64) -> Node {
+        Node { card, mover, children: vec![], visits: 0.0, avail, reward: 0.0, wins: 0.0, points: 0.0, ov: 0.0, oa, orw: 0.0, sq: 0.0, ex: 0.0, an: 0.0, ar: 0.0, key }
+    }
+}
+
+/// Fase 4 di Massima 2.0: come si sceglie la carta in un nodo dell'albero.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Selez {
+    #[default]
+    Ucb,
+    Tuned,
+    UcbV,
+    Thompson,
+    Exp3,
+}
+
+/// Fase 4: come si distribuiscono le iterazioni fra le carte della radice.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Radice {
+    #[default]
+    Ucb,
+    /// Sequential halving.
+    Dimezza,
+    /// Gumbel con la rete di politica e sequential halving.
+    Gumbel,
+    /// Stesse iterazioni a ogni carta.
+    Uniforme,
+    /// 30% delle iterazioni con tutte le carte, poi solo le migliori K.
+    DueFasi(u8),
+}
+
+/// Fase 4: la ricompensa di una partita simulata per chi ha giocato la carta.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Ricompensa {
+    #[default]
+    Normale,
+    BonusLargo,
+    Distanza,
+    InBilico,
+    Logistica,
+    Pari(f64),
+    PuntiFine,
+}
+
+/// Fase 4: chi gioca nelle simulazioni.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Simul {
+    #[default]
+    Aperte,
+    /// La rete di politica per entrambi (ognuno vede solo la sua mano).
+    Rete,
+    /// La rete per l'avversario, carte scoperte per me.
+    ReteAvv,
+    /// La rete per entrambi nelle prime N carte, poi carte scoperte.
+    RetePrime(u8),
+}
+
+/// Varianti della ricerca della fase 4 (tutte spente per default: Massima com'è).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Varianti {
+    pub sel_mio: Selez,
+    pub sel_avv: Selez,
+    /// Smooth UCT ai nodi dell'avversario: probabilità di scegliere con la strategia media.
+    pub smooth: f64,
+    pub smooth_cala: bool,
+    pub radice: Radice,
+    /// RAVE: costante k di β = √(k / (3n + k)); 0 = spento.
+    pub rave: f64,
+    pub ricompensa: Ricompensa,
+    /// Peso del massimo nel valore dei nodi miei (backup misto media/massimo).
+    pub backup_max: f64,
+    /// Profondità massima dell'albero (0 = nessun limite).
+    pub max_prof: u8,
+    pub simul: Simul,
+    /// Simulazioni mediate per ogni foglia (0 o 1 = una).
+    pub foglie: u8,
+    /// Allargamento progressivo: un figlio nuovo solo con visite ≥ allarga · figli².
+    pub allarga: f64,
+    pub ucb_mio: Option<f64>,
+    pub ucb_avv: Option<f64>,
+    pub ucb_radice: Option<f64>,
+    pub ucb_fondo: Option<f64>,
+    /// Stop anticipato quando la migliore ha questa quota delle iterazioni fatte (0 = spento).
+    pub stop: f64,
+    /// Stop quando la migliore non può più essere superata (margine).
+    pub stop_sicuro: Option<f64>,
+    /// Tempo massimo in millisecondi (0 = solo iterazioni).
+    pub tempo_ms: u32,
+    /// Ordine delle prime espansioni: rete di politica, bot umano per l'avversario.
+    pub espandi_rete: bool,
+    pub espandi_umano: bool,
+    /// Nodi divisi per mano di chi gioca: dell'avversario, miei.
+    pub avv_mano: bool,
+    pub mio_mano: bool,
+    /// Il modello dell'avversario gioca solo: 0 sempre, 1 quando apre, 2 quando risponde, 3 su un liscio.
+    pub model_quando: u8,
+    /// Carte della radice da non cercare (mosse equivalenti).
+    pub escludi: CardSet,
+}
+
+fn gauss(rng: &mut SmallRng) -> f64 {
+    let u1: f64 = rng.gen::<f64>().max(1e-12);
+    let u2: f64 = rng.gen();
+    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+}
+
+fn modello_vale(q: u8, g: &Game) -> bool {
+    match q {
+        1 => g.table.is_none(),
+        2 => g.table.is_some(),
+        3 => g.table.is_some_and(|t| suit(t) != g.trump && points(t) == 0),
+        _ => true,
+    }
+}
+
+/// Mossa della rete di politica per chi deve muovere (vede solo la sua mano).
+fn mossa_rete(g: &Game) -> Card {
+    let o = Observation::of(g, g.to_move());
+    let mut p = [0f32; 3];
+    let n = crate::net::policy().policy(&o, 1.0, &mut p);
+    let i = (0..n).max_by(|&a, &b| p[a].partial_cmp(&p[b]).unwrap()).unwrap();
+    o.hand.iter().nth(i).unwrap()
 }
 
 /// Risultato della ricerca per una carta giocabile adesso.
@@ -295,6 +427,8 @@ pub struct IsmctsPlayer {
     /// Dove gioca il modello dell'avversario di `search_model`: nell'albero, nelle simulazioni.
     pub model_tree: bool,
     pub model_rollout: bool,
+    /// Nelle simulazioni il modello gioca per entrambi i giocatori, non solo per l'avversario.
+    pub model_both: bool,
     /// Velo: in questa frazione di iterazioni, dopo la mia prima mossa la mia mano viene
     /// rimescolata con il mazzo, così l'avversario simulato non sfrutta carte che non vede (0).
     pub veil: f64,
@@ -318,6 +452,8 @@ pub struct IsmctsPlayer {
     /// Rete auto-allenata come guida dei primi livelli dell'albero (al posto di `prior`, con
     /// lo stesso `prior_weight`), vista da chi muove con la storia pubblica.
     pub rl_guide: Option<Arc<RlNet>>,
+    /// Varianti della ricerca della fase 4 di Massima 2.0.
+    pub var: Varianti,
 }
 
 /// Rimescola la mano di `me` con le carte del mazzo che l'avversario non conosce
@@ -366,6 +502,7 @@ impl IsmctsPlayer {
             reuse: 1,
             model_tree: true,
             model_rollout: true,
+            model_both: false,
             veil: 0.0,
             shadow: false,
             rl: None,
@@ -373,6 +510,7 @@ impl IsmctsPlayer {
             rl_mix: 1.0,
             rl_mix_late: None,
             rl_guide: None,
+            var: Varianti::default(),
         }
     }
 
@@ -394,6 +532,7 @@ impl IsmctsPlayer {
             reuse: 1,
             model_tree: true,
             model_rollout: true,
+            model_both: false,
             veil: 0.0,
             shadow: false,
             rl: None,
@@ -401,6 +540,7 @@ impl IsmctsPlayer {
             rl_mix: 1.0,
             rl_mix_late: None,
             rl_guide: None,
+            var: Varianti::default(),
         }
     }
 
@@ -466,10 +606,90 @@ impl IsmctsPlayer {
         mut model: Option<(&mut dyn FnMut(&Game, &mut SmallRng) -> Card, f64)>,
     ) -> Vec<RootChild> {
         let mut solver = Solver::default();
-        let mut nodes = vec![Node { card: 255, mover: 1 - obs.me, children: vec![], visits: 0.0, avail: 0.0, reward: 0.0, wins: 0.0, points: 0.0, ov: 0.0, oa: 0.0, orw: 0.0 }];
+        let mut nodes = vec![Node::nuovo(255, 1 - obs.me, 0.0, 0.0, 0)];
+        let var = self.var;
+        let t0 = std::time::Instant::now();
+        let tot_premio = 1.0 + if self.pts_div > 0.0 { 120.0 / self.pts_div } else { 0.0 };
+        let premio = |w: f64, pts: f64| -> f64 {
+            let pd = self.pts_div;
+            let pp = if pd > 0.0 { pts / pd } else { 0.0 };
+            match var.ricompensa {
+                Ricompensa::Normale => w + pp,
+                Ricompensa::BonusLargo => w + if pts >= 80.0 { 0.1 } else { 0.0 },
+                Ricompensa::Distanza => 0.5 + 0.5 * ((pts - 60.0) / 20.0).clamp(-1.0, 1.0),
+                Ricompensa::InBilico => w + if (55.0..=65.0).contains(&pts) { pp } else { 0.0 },
+                Ricompensa::Logistica => 1.0 / (1.0 + (-(pts - 60.5) / 4.0).exp()),
+                Ricompensa::Pari(x) => (if w == 0.5 { x } else { w }) + pp,
+                Ricompensa::PuntiFine => w + if obs.deck_len <= 10 { pp } else { 0.0 },
+            }
+        };
+        // Radice: carte ammesse, ordine del sequential halving, rumore di Gumbel.
+        let mut ammesse: Vec<Card> = obs.hand.minus(var.escludi).to_vec();
+        if ammesse.is_empty() {
+            ammesse = obs.hand.to_vec();
+        }
+        let mut gumbel = [0f64; NUM_CARDS];
+        if var.radice == Radice::Gumbel {
+            let mut pr = [0f32; 3];
+            let n = crate::net::policy().policy(obs, 1.0, &mut pr);
+            for (c, &p) in obs.hand.iter().zip(pr[..n].iter()) {
+                let u: f64 = rng.gen::<f64>().max(1e-12);
+                gumbel[c as usize] = -(-u.ln()).ln() + (p.max(1e-6) as f64).ln();
+            }
+        }
+        let k0 = ammesse.len().max(1);
+        let giri = if matches!(var.radice, Radice::Dimezza | Radice::Gumbel) { (k0 as f64).log2().ceil().max(1.0) as u32 } else { 1 };
+        let per_giro = (self.iterations / giri).max(1);
+        let mut vive: Vec<Card> = ammesse.clone();
+        let mut giro_fatto = 0u32;
         let mut base = None;
         let mut rl_cache: std::collections::HashMap<(usize, u64), [f64; NUM_CARDS]> = Default::default();
         for it in 0..self.iterations {
+            if var.tempo_ms > 0 && it % 64 == 0 && t0.elapsed().as_millis() as u32 >= var.tempo_ms {
+                break;
+            }
+            if (var.stop > 0.0 || var.stop_sicuro.is_some()) && it % 500 == 0 && it > 0 {
+                let mut v: Vec<f64> = nodes[0].children.iter().map(|&k| nodes[k].visits).collect();
+                v.sort_by(|a, b| b.partial_cmp(a).unwrap());
+                let best = v.first().copied().unwrap_or(0.0);
+                let second = v.get(1).copied().unwrap_or(0.0);
+                if var.stop > 0.0 && it as f64 >= 0.25 * self.iterations as f64 && best >= var.stop * it as f64 {
+                    break;
+                }
+                if let Some(m) = var.stop_sicuro {
+                    if best - second > (self.iterations - it) as f64 * (1.0 - m) {
+                        break;
+                    }
+                }
+            }
+            // Sequential halving: a ogni fine giro restano le migliori metà.
+            if matches!(var.radice, Radice::Dimezza | Radice::Gumbel) && it / per_giro > giro_fatto && vive.len() > 1 {
+                giro_fatto = it / per_giro;
+                let media = |c: Card| {
+                    nodes[0].children.iter().find(|&&k| nodes[k].card == c).map_or(0.0, |&k| if nodes[k].visits > 0.0 { nodes[k].reward / nodes[k].visits } else { 0.0 })
+                };
+                let maxn = nodes[0].children.iter().map(|&k| nodes[k].visits).fold(0.0, f64::max);
+                let punteggio = |c: Card| if var.radice == Radice::Gumbel { gumbel[c as usize] + (50.0 + maxn) * 0.1 * media(c) } else { media(c) };
+                vive.sort_by(|&a, &b| punteggio(b).partial_cmp(&punteggio(a)).unwrap());
+                vive.truncate(vive.len().div_ceil(2));
+            }
+            if let Radice::DueFasi(k) = var.radice {
+                if it == (self.iterations as f64 * 0.3) as u32 {
+                    let mut v: Vec<(Card, f64)> = nodes[0].children.iter().map(|&k| (nodes[k].card, nodes[k].visits)).collect();
+                    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                    vive = v.iter().take(k.max(1) as usize).map(|x| x.0).collect();
+                }
+            }
+            let forzata: Option<Card> = match var.radice {
+                Radice::Uniforme => Some(ammesse[it as usize % ammesse.len()]),
+                Radice::Dimezza | Radice::Gumbel => Some(vive[it as usize % vive.len()]),
+                _ => None,
+            };
+            let ammesse_ora: CardSet = match var.radice {
+                Radice::DueFasi(_) => vive.iter().copied().collect(),
+                _ => ammesse.iter().copied().collect(),
+            };
+            let mut path_p: Vec<f64> = vec![1.0];
             if it % self.reuse.max(1) == 0 {
                 base = Some(world(rng));
             }
@@ -487,9 +707,29 @@ impl IsmctsPlayer {
                     veil_hand(&mut g, obs.me, rng);
                     veiled = true;
                 }
-                let legal = g.legal_moves();
+                if var.max_prof > 0 && path.len() > var.max_prof as usize {
+                    break;
+                }
+                let mut legal = g.legal_moves();
+                if cur == 0 {
+                    match forzata {
+                        Some(f) if legal.contains(f) => legal = [f].into_iter().collect(),
+                        _ => {
+                            let r = CardSet(legal.0 & ammesse_ora.0);
+                            if !r.is_empty() {
+                                legal = r;
+                            }
+                        }
+                    }
+                }
+                let mover_now = g.to_move();
+                let chiave = if (mover_now != obs.me && var.avv_mano) || (mover_now == obs.me && var.mio_mano && path.len() > 1) {
+                    g.hands[mover_now as usize].0 | 1 << 63
+                } else {
+                    0
+                };
                 let kids: Vec<usize> =
-                    nodes[cur].children.iter().copied().filter(|&k| legal.contains(nodes[k].card)).collect();
+                    nodes[cur].children.iter().copied().filter(|&k| legal.contains(nodes[k].card) && nodes[k].key == chiave).collect();
                 let tried: CardSet = kids.iter().map(|&k| nodes[k].card).collect();
                 let untried = legal.minus(tried);
                 for &k in &kids {
@@ -502,7 +742,7 @@ impl IsmctsPlayer {
                 let opp = g.to_move() != obs.me;
                 let by_o = self.shadow && opp && (shadow || kids.iter().all(|&k| nodes[k].ov > 0.0));
                 let modeled = match model.as_mut() {
-                    Some((m, alpha)) if self.model_tree && g.to_move() != obs.me && rng.gen_bool(*alpha) => Some(m(&g, rng)),
+                    Some((m, alpha)) if self.model_tree && g.to_move() != obs.me && modello_vale(var.model_quando, &g) && rng.gen_bool(*alpha) => Some(m(&g, rng)),
                     _ => None,
                 };
                 if let Some(c) = modeled {
@@ -511,7 +751,7 @@ impl IsmctsPlayer {
                     let id = match kids.iter().copied().find(|&k| nodes[k].card == c) {
                         Some(k) => k,
                         None => {
-                            nodes.push(Node { card: c, mover, children: vec![], visits: 0.0, avail: 1.0, reward: 0.0, wins: 0.0, points: 0.0, ov: 0.0, oa: 0.0, orw: 0.0 });
+                            nodes.push(Node::nuovo(c, mover, 1.0, 0.0, chiave));
                             let id = nodes.len() - 1;
                             nodes[cur].children.push(id);
                             path.push(id);
@@ -555,22 +795,121 @@ impl IsmctsPlayer {
                     }
                     _ => false,
                 };
-                if !untried.is_empty() {
+                let espandi = !untried.is_empty()
+                    && (var.allarga <= 0.0 || kids.is_empty() || nodes[cur].visits >= var.allarga * (kids.len() * kids.len()) as f64);
+                // Smooth UCT: ai nodi dell'avversario a volte si sceglie con la strategia media.
+                if var.smooth > 0.0 && mover_now != obs.me && !kids.is_empty() && !espandi {
+                    let n_cur: f64 = kids.iter().map(|&k| nodes[k].visits).sum();
+                    let eta = if var.smooth_cala { (0.9 / (1.0 + 0.1 * n_cur.sqrt())).max(0.1) } else { 1.0 - var.smooth };
+                    if n_cur > 0.0 && !rng.gen_bool(eta.clamp(0.0, 1.0)) {
+                        let mut x = rng.gen::<f64>() * n_cur;
+                        let mut scelto = kids[0];
+                        for &k in &kids {
+                            x -= nodes[k].visits;
+                            if x <= 0.0 {
+                                scelto = k;
+                                break;
+                            }
+                        }
+                        g.play(nodes[scelto].card);
+                        path.push(scelto);
+                        path_p.push(1.0);
+                        cur = scelto;
+                        continue;
+                    }
+                }
+                if espandi {
                     let v = untried.to_vec();
                     let c = if guided {
                         *v.iter().max_by(|&&a, &&b| guide[a as usize].partial_cmp(&guide[b as usize]).unwrap()).unwrap()
+                    } else if (var.espandi_rete || (var.espandi_umano && mover_now != obs.me)) && path.len() <= PRIOR_DEPTH && v.len() > 1 {
+                        let o = Observation::of(&g, mover_now);
+                        let mut pr = [0f32; 3];
+                        let n = if var.espandi_umano && mover_now != obs.me {
+                            crate::infer::Politica::probs(&crate::umano::PoliticaUmana::standard(), &o, 1.0, &mut pr)
+                        } else {
+                            crate::net::policy().policy(&o, 1.0, &mut pr)
+                        };
+                        let pc = |c: Card| o.hand.iter().position(|x| x == c).filter(|&i| i < n).map_or(0.0, |i| pr[i]);
+                        *v.iter().max_by(|&&a, &&b| pc(a).partial_cmp(&pc(b)).unwrap()).unwrap()
                     } else {
                         v[rng.gen_range(0..v.len())]
                     };
                     let mover = g.to_move();
                     g.play(c);
                     let (avail, oa) = if shadow { (0.0, 1.0) } else { (1.0, 0.0) };
-                    nodes.push(Node { card: c, mover, children: vec![], visits: 0.0, avail, reward: 0.0, wins: 0.0, points: 0.0, ov: 0.0, oa, orw: 0.0 });
+                    nodes.push(Node::nuovo(c, mover, avail, oa, chiave));
                     let id = nodes.len() - 1;
                     nodes[cur].children.push(id);
                     path.push(id);
+                    path_p.push(1.0);
                     break;
                 }
+                // EXP3: si estrae la carta con le probabilità della stima delle ricompense.
+                let pol = if mover_now == obs.me { var.sel_mio } else { var.sel_avv };
+                if pol == Selez::Exp3 && !by_o {
+                    let kk = kids.len() as f64;
+                    let n_cur: f64 = kids.iter().map(|&k| nodes[k].visits).sum::<f64>().max(1.0);
+                    let gamma = (kk * kk.ln().max(0.1) / ((std::f64::consts::E - 1.0) * n_cur)).sqrt().min(1.0);
+                    let gm = kids.iter().map(|&k| nodes[k].ex).fold(f64::MIN, f64::max);
+                    let e: Vec<f64> = kids.iter().map(|&k| (gamma * (nodes[k].ex - gm) / kk).exp()).collect();
+                    let se: f64 = e.iter().sum();
+                    let pr: Vec<f64> = e.iter().map(|x| (1.0 - gamma) * x / se + gamma / kk).collect();
+                    let mut x: f64 = rng.gen();
+                    let mut i = kids.len() - 1;
+                    for (j, q) in pr.iter().enumerate() {
+                        x -= q;
+                        if x <= 0.0 {
+                            i = j;
+                            break;
+                        }
+                    }
+                    g.play(nodes[kids[i]].card);
+                    path.push(kids[i]);
+                    path_p.push(pr[i]);
+                    cur = kids[i];
+                    continue;
+                }
+                let c_ucb = {
+                    let mut c = self.ucb_c;
+                    if mover_now == obs.me {
+                        c = var.ucb_mio.unwrap_or(c);
+                    } else {
+                        c = var.ucb_avv.unwrap_or(c);
+                    }
+                    if path.len() == 1 {
+                        c = var.ucb_radice.unwrap_or(c);
+                    } else if path.len() >= 3 {
+                        c = var.ucb_fondo.unwrap_or(c);
+                    }
+                    c
+                };
+                let valore = |k: usize, rng: &mut SmallRng| -> f64 {
+                    let n = &nodes[k];
+                    let mut m = n.reward / n.visits;
+                    if var.backup_max > 0.0 && n.mover == obs.me {
+                        let figli: Vec<f64> = n.children.iter().filter(|&&j| nodes[j].visits > 0.0).map(|&j| {
+                            let v = nodes[j].reward / nodes[j].visits;
+                            if nodes[j].mover == n.mover { v } else { tot_premio - v }
+                        }).collect();
+                        if !figli.is_empty() {
+                            let avv = n.children.iter().any(|&j| nodes[j].mover != n.mover);
+                            let mx = if avv { figli.iter().cloned().fold(f64::MAX, f64::min) } else { figli.iter().cloned().fold(f64::MIN, f64::max) };
+                            m = (1.0 - var.backup_max) * m + var.backup_max * mx;
+                        }
+                    }
+                    if var.rave > 0.0 && n.an > 0.0 {
+                        let beta = (var.rave / (3.0 * n.visits + var.rave)).sqrt();
+                        m = (1.0 - beta) * m + beta * n.ar / n.an;
+                    }
+                    let var_r = (n.sq / n.visits - (n.reward / n.visits).powi(2)).max(0.0);
+                    match pol {
+                        Selez::Thompson => m + gauss(rng) * (var_r.max(0.01) / n.visits).sqrt(),
+                        _ => m,
+                    }
+                };
+                // Valori dei figli (con le varianti), indicizzati per nodo.
+                let punti: Vec<(usize, f64)> = kids.iter().filter(|&&k| nodes[k].visits > 0.0).map(|&k| (k, valore(k, rng))).collect();
                 let best = *kids
                     .iter()
                     .max_by(|&&a, &&b| {
@@ -585,15 +924,22 @@ impl IsmctsPlayer {
                             if n.visits == 0.0 {
                                 return f64::INFINITY;
                             }
-                            n.reward / n.visits
-                                + self.ucb_c * (n.avail.ln() / n.visits).sqrt()
-                                + self.prior_weight * guide[n.card as usize] / (1.0 + n.visits)
+                            let ln = n.avail.max(1.0).ln();
+                            let m = punti.iter().find(|x| x.0 == k).map_or(0.0, |x| x.1);
+                            let var_r = (n.sq / n.visits - (n.reward / n.visits).powi(2)).max(0.0);
+                            let espl = match pol {
+                                Selez::Tuned => (c_ucb / 0.7) * (ln / n.visits * (var_r + (2.0 * ln / n.visits).sqrt()).min(0.25)).sqrt(),
+                                Selez::UcbV => (2.0 * var_r * ln / n.visits).sqrt() + 3.0 * tot_premio * ln / n.visits,
+                                _ => c_ucb * (ln / n.visits).sqrt(),
+                            };
+                            m + espl + self.prior_weight * guide[n.card as usize] / (1.0 + n.visits)
                         };
                         ucb(a).partial_cmp(&ucb(b)).unwrap()
                     })
                     .unwrap();
                 g.play(nodes[best].card);
                 path.push(best);
+                path_p.push(1.0);
                 cur = best;
             }
             if !veiled && !g.is_over() {
@@ -668,7 +1014,7 @@ impl IsmctsPlayer {
                     let (m, alpha) = model.as_mut().unwrap();
                     let solve_at = self.rollout_solve.unwrap_or(0);
                     while !g.is_over() && g.deck_len > solve_at {
-                        let c = if g.to_move() != obs.me && rng.gen_bool(*alpha) {
+                        let c = if (self.model_both || g.to_move() != obs.me) && modello_vale(var.model_quando, &g) && rng.gen_bool(*alpha) {
                             m(&g, rng)
                         } else if self.rollout_eps > 0.0 && rng.gen_bool(self.rollout_eps) {
                             let v = g.legal_moves().to_vec();
@@ -691,9 +1037,32 @@ impl IsmctsPlayer {
                         if leaf.to_move() == 0 { (w, pts) } else { (1.0 - w, 120.0 - pts) }
                     });
                     let mut by_rollout = || {
-                        rollout_until(&mut g, Some(&p), self.rollout_eps, self.rollout_solve, rng);
-                        let p0 = if g.is_over() { g.points[0] } else { solver.solve(&g, 0) };
-                        (result(p0), p0 as f64)
+                        let volte = var.foglie.max(1);
+                        let (mut sw, mut sp) = (0.0, 0.0);
+                        for _ in 0..volte {
+                            let mut r = leaf;
+                            if var.simul == Simul::Aperte {
+                                rollout_until(&mut r, Some(&p), self.rollout_eps, self.rollout_solve, rng);
+                            } else {
+                                let mut fatte = 0u8;
+                                while !r.is_over() && r.deck_len > solve_at {
+                                    let rete = match var.simul {
+                                        Simul::Rete => true,
+                                        Simul::ReteAvv => r.to_move() != obs.me,
+                                        Simul::RetePrime(n) => fatte < n,
+                                        Simul::Aperte => false,
+                                    };
+                                    let c = if rete { mossa_rete(&r) } else { open_hand_move(&r, &p) };
+                                    r.play(c);
+                                    fatte = fatte.saturating_add(1);
+                                }
+                            }
+                            let p0 = if r.is_over() { r.points[0] } else { solver.solve(&r, 0) };
+                            sw += result(p0);
+                            sp += p0 as f64;
+                        }
+                        g = leaf;
+                        (sw / volte as f64, sp / volte as f64)
                     };
                     match by_net {
                         Some(v) if self.value_mix >= 1.0 => v,
@@ -706,7 +1075,23 @@ impl IsmctsPlayer {
                     }
                 }
             };
-            for &id in &path {
+            if var.rave > 0.0 && !shadow {
+                // AMAF: ogni figlio di un nodo del percorso la cui carta è stata giocata più avanti
+                // dallo stesso giocatore riceve l'esito.
+                for i in 0..path.len() {
+                    let dopo: Vec<(u8, Card)> = path[i + 1..].iter().map(|&k| (nodes[k].mover, nodes[k].card)).collect();
+                    let figli = nodes[path[i]].children.clone();
+                    for k in figli {
+                        let (m, c) = (nodes[k].mover, nodes[k].card);
+                        if dopo.iter().any(|&(mm, cc)| mm == m && cc == c) {
+                            let (w, pts) = if m == 0 { (w0, p0) } else { (1.0 - w0, 120.0 - p0) };
+                            nodes[k].an += 1.0;
+                            nodes[k].ar += premio(w, pts);
+                        }
+                    }
+                }
+            }
+            for (j, &id) in path.iter().enumerate() {
                 let n = &mut nodes[id];
                 let (w, pts) = if n.mover == 0 { (w0, p0) } else { (1.0 - w0, 120.0 - p0) };
                 if shadow {
@@ -716,20 +1101,37 @@ impl IsmctsPlayer {
                     }
                     continue;
                 }
+                let r = premio(w, pts);
                 n.visits += 1.0;
-                n.reward += if self.pts_div > 0.0 { w + pts / self.pts_div } else { w };
+                n.reward += r;
+                n.sq += r * r;
+                n.ex += r / path_p.get(j).copied().unwrap_or(1.0).max(1e-3);
                 n.wins += w;
                 n.points += pts;
             }
         }
-        nodes[0]
+        let mut out: Vec<RootChild> = nodes[0]
             .children
             .iter()
             .map(|&k| {
                 let n = &nodes[k];
                 RootChild { card: n.card, visits: n.visits, reward: n.reward, wins: n.wins, points: n.points }
             })
-            .collect()
+            .collect();
+        // Radici a visite imposte: la scelta è per valore (Gumbel: rumore + valore) fra le
+        // carte rimaste; la scelta va in testa per visite, così chi sceglie per visite la gioca.
+        if matches!(var.radice, Radice::Uniforme | Radice::Dimezza | Radice::Gumbel) && !out.is_empty() {
+            let maxn = out.iter().map(|c| c.visits).fold(0.0, f64::max);
+            let punteggio = |c: &RootChild| {
+                let m = if c.visits > 0.0 { c.reward / c.visits } else { f64::MIN / 4.0 };
+                let viva = var.radice == Radice::Uniforme || vive.contains(&c.card);
+                let g = if var.radice == Radice::Gumbel { gumbel[c.card as usize] + (50.0 + maxn) * 0.1 * m } else { m };
+                if viva { g } else { f64::MIN / 2.0 }
+            };
+            let best = (0..out.len()).max_by(|&a, &b| punteggio(&out[a]).partial_cmp(&punteggio(&out[b])).unwrap()).unwrap();
+            out[best].visits = maxn + 1.0;
+        }
+        out
     }
 }
 

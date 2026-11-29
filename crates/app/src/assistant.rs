@@ -1270,7 +1270,17 @@ impl Assistant {
 
     /// Inserisce nella partita quello che si vede sullo schermo, se è uguale alla lettura precedente.
     fn sync(&mut self, scene: &Scene) {
-        let settled = self.settle(scene);
+        if self.vision.sightings.manual_zones != scene.manual_zones {
+            self.vision.sightings = Sightings { manual_zones: scene.manual_zones, ..Default::default() };
+            self.vision.confirm = None;
+            self.vision.seen = None;
+            self.vision.acc_views.clear();
+            self.vision.behind = None;
+            self.vision.anchor = None;
+            self.vision.forced_anchor = None;
+        }
+        let mut settled = self.settle(scene);
+        crate::vision::zones::enforce(&mut settled);
         let scene = &settled;
         // I contatori d'attesa scattano al più ogni 350 ms (ogni lettura, se l'ora non si sa).
         let tick = match (self.vision.now_ms, self.vision.last_tick) {
@@ -1310,7 +1320,10 @@ impl Assistant {
         } else {
             self.vision.unseen_opp = 0;
         }
-        let fixed = self.fix_layout(scene);
+        let fixed = self.fix_layout(scene).map(|mut fixed| {
+            crate::vision::zones::enforce(&mut fixed);
+            fixed
+        });
         let scene = fixed.as_ref().unwrap_or(scene);
         let best = |v: &CardView| v.best(CardSet::FULL).map(|b| b.0);
         let mut sig: Vec<Option<Card>> =
@@ -1563,6 +1576,7 @@ impl Assistant {
             v
         };
         Scene {
+            manual_zones: scene.manual_zones,
             trump: scene.trump.clone(),
             opp_slot: scene.opp_slot.as_ref().map(|v| force(v, on_table)),
             my_slot: scene.my_slot.as_ref().map(|v| force(v, on_table)),
@@ -1591,7 +1605,8 @@ impl Assistant {
             return false;
         }
         let missing: Vec<Card> = p.hand.iter().filter(|c| !hand.contains(c)).collect();
-        let table: Vec<Card> = [&forced.opp_slot, &forced.my_slot].into_iter().flatten().filter_map(best).collect();
+        let other = forced.opp_slot.as_ref().filter(|_| forced.manual_zones[2].is_none());
+        let table: Vec<Card> = other.into_iter().chain(forced.my_slot.as_ref()).filter_map(best).collect();
         // (In tavola la mia nuova carta, e se rispondo anche quella dell'avversario già nota.)
         let new: Vec<Card> = table.iter().copied().filter(|&c| Some(c) != p.table && !p.hand.contains(c)).collect();
         let ([wrong], [right]) = (missing.as_slice(), new.as_slice()) else { return false };
@@ -1920,6 +1935,7 @@ impl Assistant {
             }
         }
         let mut out = Scene {
+            manual_zones: scene.manual_zones,
             trump: scene.trump.clone().or(moved),
             opp_slot: scene.opp_slot.clone().filter(|v| keep_table(v)),
             my_slot: scene.my_slot.clone().filter(|v| keep_table(v)),
@@ -2192,6 +2208,10 @@ impl Assistant {
         // La carta in tavola è mia se era in mano, o se sta dalla mia parte del tavolo (pescata e
         // giocata mentre il tavolo non si vedeva).
         let mine_on_table = missing.contains(&t) || scene.my_slot.as_ref().and_then(sure) == Some(t);
+        let (zone, slot) = if mine_on_table { (2, &scene.my_slot) } else { (3, &scene.opp_slot) };
+        if scene.manual_zones[zone].is_some() && slot.as_ref().and_then(sure) != Some(t) {
+            return false;
+        }
         let drawn_and_played = mine_on_table && !pos.hand.contains(t);
         // Carte a testa all'inizio della presa in tavola: meno di tre vuol dire mazzo finito, e allora
         // le prese fatte si sanno esattamente (20 meno le carte rimaste).
@@ -2693,7 +2713,7 @@ impl Assistant {
                 .chain(scene.hand.iter())
                 .find(|v| is_trump(v))
                 .cloned();
-            return Some(Scene { trump, opp_slot: None, my_slot: None, hand: Vec::new() });
+            return Some(Scene { trump, manual_zones: scene.manual_zones, ..Scene::default() });
         }
         if !scene.opp_slot.as_ref().is_some_and(is_trump)
             && !scene.my_slot.as_ref().is_some_and(is_trump)
@@ -2706,7 +2726,7 @@ impl Assistant {
         let trump = [&scene.trump, &scene.opp_slot, &scene.my_slot].into_iter().flatten().find(|v| is_trump(v)).cloned();
         let mine = |v: &CardView| v.best(CardSet::FULL).is_some_and(|(c, _)| self.pos.hand.contains(c));
         let table = [&scene.opp_slot, &scene.my_slot].into_iter().flatten().find(|v| !is_trump(v) && !mine(v)).cloned();
-        let out = Scene { trump, opp_slot: table, my_slot: None, hand: scene.hand.clone() };
+        let out = Scene { trump, opp_slot: table, my_slot: None, hand: scene.hand.clone(), manual_zones: scene.manual_zones };
         Some(out)
     }
 
@@ -4299,6 +4319,7 @@ impl Sighting {
 #[derive(Default, Clone)]
 struct Sightings {
     frame: u64,
+    manual_zones: [Option<[f32; 4]>; 4],
     last_empty_table: u64,
     /// Carte in tavola che l'utente ha detto sbagliate: la stessa lettura sbagliata (la presa di
     /// prima ancora in tavola) non le fa tornare "viste in tavola", se non si vedono chiaramente.
@@ -4360,6 +4381,7 @@ impl Sightings {
     }
 
     fn update(&mut self, scene: &Scene) {
+        self.manual_zones = scene.manual_zones;
         if self.hand.is_empty() {
             self.hand = vec![Sighting::default(); 40];
             self.table = vec![Sighting::default(); 40];
@@ -4454,7 +4476,8 @@ impl Sightings {
         }
         // Con due carte in tavola una è dell'avversario, da qualunque parte stia (la mia si
         // riconosce perché era in mano). Una carta sola dalla mia parte si tiene a parte.
-        if let Some((c, m)) = scene.my_slot.as_ref().and_then(best_on_table).filter(|b| b.1 >= 0.3) {
+        if let Some((c, m)) = scene.my_slot.as_ref().and_then(best_on_table)
+            .filter(|b| b.1 >= 0.3 && scene.manual_zones[3].is_none()) {
             if scene.opp_slot.is_some() {
                 self.opponents[c as usize].bump(f, m);
             } else {
@@ -4793,6 +4816,7 @@ impl Sightings {
             .hand
             .iter()
             // (una carta rivista in mano dopo non era stata giocata: le carte in mano non tornano)
+            .filter(|&c| self.manual_zones[2].is_none() || self.my_side[c as usize].count > 0)
             .filter(|&c| {
                 let (t, h) = (&self.table[c as usize], &self.hand[c as usize]);
                 // (Una carta della mia mano vista in tavola con sicurezza basta anche una volta.)
@@ -4817,7 +4841,8 @@ impl Sightings {
                 {
                     if let [c] = left.as_slice() {
                         let t = &self.table[*c as usize];
-                        if t.last == self.frame && t.margin >= 0.3 {
+                        if t.last == self.frame && t.margin >= 0.3
+                            && (self.manual_zones[2].is_none() || self.my_side[*c as usize].last == self.frame) {
                             return Some((*c, true));
                         }
                     }
@@ -4889,6 +4914,7 @@ impl Sightings {
     /// già chiusa non può diventare una nuova risposta.
     fn replayable_opp(&self, card: Card) -> bool {
         self.on_table(card) && !self.before_clear(&self.table[card as usize])
+            && (self.manual_zones[3].is_none() || self.their_side[card as usize].count > 0)
     }
 
     fn next_opp_play(&self, pos: &Position, scene: &Scene) -> Option<(Card, bool)> {
@@ -5020,6 +5046,9 @@ impl<'a> CatchUpSearch<'a> {
             let sight = match pos.step() {
                 Step::Draw(_) if self.hand.contains(card) || self.sights.in_hand(card) => self.sights.hand[index],
                 Step::MyMove if !self.hand.contains(card) => {
+                    if self.sights.manual_zones[2].is_some() && self.sights.my_side[index].count == 0 {
+                        continue;
+                    }
                     if terminal_target && (!self.sights.on_table(card)
                         || self.sights.before_clear(&self.sights.table[index]))
                     {
@@ -5619,6 +5648,7 @@ mod tests {
                     hand: hand.iter().map(|&c| seen(c, 4.0)).collect(),
                     my_slot: slots[0].map(|c| seen(c, 4.0)),
                     opp_slot: slots[1].map(|c| seen(c, 4.0)),
+                    ..Scene::default()
                 };
                 for _ in 0..3 { readings.push(Reading::Scene(scene.clone(), 0)); }
             };
@@ -6228,6 +6258,21 @@ mod tests {
         assert!(a.pos.played.contains(13));
         assert!(!a.pos.played.contains(12));
         assert!(a.vision.confirm.is_none());
+    }
+
+    #[test]
+    fn manual_opponent_zone_prevents_using_our_slot_as_opponent_evidence() {
+        let mut sights = Sightings::default();
+        let mut own = seen(12, 4.0);
+        own.at = [0.4, 0.6, 0.5, 0.8];
+        let mut scene = Scene { my_slot: Some(own), ..Scene::default() };
+        crate::vision::zones::assign(&mut scene, [None, None, None, Some([0.4, 0.2, 0.5, 0.4])]);
+        for _ in 0..4 {
+            sights.update(&scene);
+        }
+        assert!(sights.on_table(12));
+        assert_eq!(sights.opp_sight(12).count, 0);
+        assert!(!sights.replayable_opp(12));
     }
 
     #[test]

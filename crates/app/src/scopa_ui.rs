@@ -760,7 +760,7 @@ impl Assist {
         loop {
             let reading = self.vision.reader.as_ref().and_then(|r| r.rx.try_recv().ok());
             match reading {
-                Some(Reading::Scene(scene, frame_id)) => {
+                Some(Reading::Scene(scene, frame_id, _)) => {
                     self.vision.frame_id = frame_id;
                     self.vision.status =
                         format!("Vedo: {} carte in mano · {} in tavola", scene.hand.len(), scene.table.len());

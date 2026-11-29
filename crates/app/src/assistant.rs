@@ -15,6 +15,8 @@ use rand::SeedableRng;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 
+mod history_repair;
+
 pub const ME: u8 = 0;
 pub const OPP: u8 = 1;
 const SMALL_CARD: Vec2 = Vec2::new(60.0, 92.0);
@@ -453,6 +455,7 @@ struct Vision {
     confirm_age: (Option<(Step, Card)>, u32),
     /// Letture passate ad aspettare una carta dell'avversario che non si è vista.
     unseen_opp: u32,
+    waiting_reply: Option<(u8, Option<Card>)>,
     /// Letture di fila, a mazzo finito, senza più carte in gioco sullo schermo.
     ended: u32,
     /// Letture di fila con la partita ferma e lo schermo diverso da quello che la partita dice.
@@ -1193,15 +1196,16 @@ impl Assistant {
 
     /// Una lettura dello schermo.
     fn take_reading(&mut self, latest: Reading<Scene>) {
+        let captured = match &latest { Reading::Scene(_, _, t) => *t, _ => std::time::Instant::now() };
         self.apply_reading(latest, |vision| {
-            let t0 = *vision.t0.get_or_insert_with(std::time::Instant::now);
-            t0.elapsed().as_millis() as u64
+            let t0 = *vision.t0.get_or_insert(captured);
+            captured.saturating_duration_since(t0).as_millis() as u64
         });
     }
 
     fn apply_reading(&mut self, latest: Reading<Scene>, clock_ms: impl FnOnce(&mut Vision) -> u64) {
         match latest {
-            Reading::Scene(scene, frame_id) => {
+            Reading::Scene(scene, frame_id, _) => {
                 self.vision.status = format!(
                     "Vedo: briscola {} · {} carte in mano · {} in tavola",
                     if scene.trump.is_some() { "sì" } else { "no" },
@@ -1291,6 +1295,23 @@ impl Assistant {
             self.vision.anchor = None;
             self.vision.forced_anchor = None;
         }
+        // La prima mano stabile dopo la lacuna conserva sia la risposta che la
+        // pescata, anche se il filtro temporale sta ancora mostrando la vecchia mano.
+        if self.vision.interrupted_lead.is_some() && self.vision.away == 0 {
+            let ids = |s: &Scene| -> Option<CardSet> {
+                if s.hand.len() != 3 || s.my_slot.is_some() || s.opp_slot.is_some() { return None; }
+                let mut cards = CardSet::EMPTY;
+                for v in &s.hand {
+                    let (c, margin) = v.best(CardSet::FULL)?;
+                    if margin < AUTO_MARGIN || v.partial || v.recovered_outline { return None; }
+                    cards.insert(c);
+                }
+                (cards.len() == 3).then_some(cards)
+            };
+            if ids(scene).is_some_and(|hand| self.vision.scene.as_ref().and_then(ids) == Some(hand)) {
+                self.recover_reply_after_gap(scene);
+            }
+        }
         let mut settled = self.settle(scene);
         crate::vision::zones::enforce(&mut settled);
         let scene = &settled;
@@ -1324,7 +1345,7 @@ impl Assistant {
         }
         // La carta dell'avversario non si è vista e nessuno la scrive: dopo un po' la partita
         // riparte da quello che si vede (la presa non vista resta segnata come tale).
-        if self.pos.step() == Step::OppMove && self.vision.status.starts_with("Non ho visto la carta giocata") {
+        if self.pos.step() == Step::OppMove && self.vision.waiting_reply.take() == Some((self.pos.tricks, self.pos.table)) {
             self.vision.unseen_opp += tick;
             if self.vision.unseen_opp >= 6 {
                 self.vision.gap = true;
@@ -1369,7 +1390,10 @@ impl Assistant {
         }
         self.vision.sightings.update(scene);
         if self.vision.gap && prev == sig {
-            self.recover_reply_after_gap(scene);
+            if !self.recover_reply_after_gap(scene) && self.pos.deck_len == 0
+                && self.pos.table.is_some() && self.pos.step() == Step::OppMove {
+                self.resync(scene);
+            }
         }
         // Una carta in più nella mano piena, mentre non si pesca, è un fantasma; e così una carta
         // che la partita non ha in una mano con le carte giuste di numero (una mia letta male): non
@@ -1563,6 +1587,7 @@ impl Assistant {
         } else {
             self.vision.adopt = 0;
         }
+        self.repair_missing_reply();
         self.vision.seen = Some(sig);
     }
 
@@ -2329,8 +2354,11 @@ impl Assistant {
             s.count >= 2 && s.last == self.vision.sightings.frame);
         // Dopo più buchi si può vedere bene la faccia senza sapere con certezza
         // il numero della presa. In quel caso resta solo nella posizione corrente.
-        let record_lead = done == 1 && pos.table.is_some() && self.vision.gaps.is_empty()
-            && pos.played.len() == 2 * u32::from(pos.tricks)
+        let intact = self.vision.gaps.is_empty() && pos.played.len() == 2 * u32::from(pos.tricks);
+        let new_opening = endgame_reply && mine_on_table && identified && !weak && self.vision.gap
+            && pos.table.is_some_and(|lead| self.vision.sightings.table[lead as usize].last < self.vision.sightings.last_empty_table)
+            && self.vision.sightings.my_side[t as usize].first > self.vision.sightings.last_empty_table;
+        let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening)
             && evidence.is_some() && before_lead.allowed().contains(t) && !before_lead.played.contains(t);
         if record_lead && led && pos.deck_len == 0 && !weak {
             // A mazzo finito l'apertura successiva rivela chi ha preso. Prova
@@ -2350,7 +2378,11 @@ impl Assistant {
                 return true;
             }
         }
-        if unchanged_hand { return false; }
+        if unchanged_hand && !(new_opening && record_lead && pos.allowed().iter().any(|reply| {
+            let mut trial = pos;
+            trial.enter(reply).flatten().is_some() && trial.leader == ME && trial.enter(t).is_some()
+                && trial.hand == p.hand
+        })) { return false; }
         self.vision.gaps.push(self.history.len());
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         if record_lead {
@@ -2860,6 +2892,7 @@ impl Assistant {
             {
                 Some(c) => (c, false),
                 None => {
+                    self.vision.waiting_reply = Some((pos.tricks, pos.table));
                     self.vision.status =
                         "Non ho visto la carta giocata dall'avversario: scrivila (per esempio 3c) e continuo da solo".into();
                     return false;
@@ -3477,6 +3510,7 @@ impl Assistant {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.add_space(20.0);
+                if !self.vision.gaps.is_empty() { ui.colored_label(GOLD, "Punti parziali"); }
                 score_box(ui, pos.points, pos.tricks, "Avversario");
             });
         });
@@ -5424,8 +5458,8 @@ mod tests {
         a.vision.seen = Some(vec![]);
         a.vision.reader = Some(Reader::with_readings(
             vec![
-                Reading::Scene(transient, 1),
-                Reading::Scene(Scene::default(), 2),
+                Reading::Scene(transient, 1, std::time::Instant::now()),
+                Reading::Scene(Scene::default(), 2, std::time::Instant::now()),
                 Reading::Error("lost capture".into()),
             ],
             2,
@@ -5732,7 +5766,7 @@ mod tests {
                     opp_slot: slots[1].map(|c| seen(c, 4.0)),
                     ..Scene::default()
                 };
-                for _ in 0..3 { readings.push(Reading::Scene(scene.clone(), 0)); }
+                for _ in 0..3 { readings.push(Reading::Scene(scene.clone(), 0, std::time::Instant::now())); }
             };
             frame(&hand, [None; 2], &g);
             while !g.is_over() {

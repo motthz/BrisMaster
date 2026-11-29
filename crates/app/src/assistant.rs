@@ -20,7 +20,7 @@ pub const OPP: u8 = 1;
 const SMALL_CARD: Vec2 = Vec2::new(60.0, 92.0);
 
 /// Stato della partita come lo conosce il giocatore.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
     pub trump_card: Option<Card>,
     /// Chi apre la prima presa (scelto dall'utente).
@@ -608,15 +608,21 @@ impl Assistant {
         };
         // Le azioni da rifare: una per voce della cronologia (ognuna ha il suo evento).
         enum Act {
-            Card(Card, bool, bool, Option<(Img, [f32; 2])>),
+            Card { card: Card, step: Step, trick: u8, auto: bool, identified: bool, crop: Option<(Img, [f32; 2])> },
             First(u8),
         }
         let acts: Vec<Act> = self.history[i..]
             .iter()
             .map(|h| match &self.rec.events[h.2] {
                 Event::PrimoDiMano { chi } => Act::First(if *chi == record::who(ME) { ME } else { OPP }),
-                Event::Giocata { carta, identificata, ritaglio, .. } => Act::Card(carta.id, h.3, *identificata, ritaglio.clone()),
-                Event::Briscola { carta } | Event::Pescata { carta } => Act::Card(carta.id, h.3, false, None),
+                Event::Giocata { carta, identificata, ritaglio, .. } => Act::Card {
+                    card: carta.id, step: h.0.step(), trick: h.0.tricks, auto: h.3,
+                    identified: *identificata, crop: ritaglio.clone(),
+                },
+                Event::Briscola { carta } | Event::Pescata { carta } => Act::Card {
+                    card: carta.id, step: h.0.step(), trick: h.0.tricks, auto: h.3,
+                    identified: false, crop: None,
+                },
             })
             .collect();
         let hint_step = match self.history[i].0.step() { Step::Draw(_) => Step::Draw(0), step => step };
@@ -626,6 +632,8 @@ impl Assistant {
             _ => None,
         };
         let saved = (self.pos, self.history.clone(), self.tricks.clone(), self.rec.events.clone());
+        let recording_off = self.rec.off;
+        self.rec.off = true;
         let (p, n, e, _) = self.history[i];
         self.pos = p;
         self.tricks.truncate(n);
@@ -634,8 +642,9 @@ impl Assistant {
         let mut ok = true;
         for (k, a) in acts.into_iter().enumerate() {
             match a {
-                Act::Card(c, auto, identified, crop) => {
-                    ok = self.record_entry(if k == 0 { right } else { c }, auto, identified, crop);
+                Act::Card { card, step, trick, auto, identified, crop } => {
+                    ok = self.pos.step() == step && self.pos.tricks == trick
+                        && self.record_entry(if k == 0 { right } else { card }, auto, identified, crop);
                 }
                 Act::First(p) => self.first_entry(p),
             }
@@ -643,9 +652,9 @@ impl Assistant {
                 break;
             }
         }
+        self.rec.off = recording_off;
         if !ok {
             (self.pos, self.history, self.tricks, self.rec.events) = saved;
-            self.rec.write(&self.pos);
             self.changed();
         } else if let Some(wrong) = hint_card {
             for (trick, step, card) in &mut self.vision.user_moves {
@@ -653,6 +662,9 @@ impl Assistant {
                     *card = right;
                 }
             }
+        }
+        if ok {
+            self.rec.write(&self.pos);
         }
         self.vision.last = None;
         ok
@@ -2024,10 +2036,8 @@ impl Assistant {
                 break;
             }
             b.vision.confirm = None;
-            if b.advance(scene) {
-                continue;
-            }
-            // Dove le letture non bastano, la carta che aveva deciso l'utente a quel punto.
+            // Le carte confermate dall'utente vincolano il punto di partenza
+            // del replay, anche se il lettore propone già un altro evento.
             let step = match b.pos.step() {
                 Step::Draw(_) => Step::Draw(0),
                 s => s,
@@ -2044,10 +2054,21 @@ impl Assistant {
                         break;
                     }
                 }
+                None if b.advance(scene) => {}
                 None => break,
             }
         }
-        if b.history.len() <= self.history.len() {
+        if b.history.len() <= self.history.len() || !b.rec.history_matches(&b.pos)
+            || !moves.iter().all(|&(trick, step, card)| {
+                b.history.iter().any(|&(before, _, event, _)| {
+                    let before_step = match before.step() { Step::Draw(_) => Step::Draw(0), step => step };
+                    before.tricks == trick && before_step == step
+                        && matches!(b.rec.events.get(event),
+                            Some(Event::Giocata { carta, .. } | Event::Briscola { carta } | Event::Pescata { carta })
+                                if carta.id == card)
+                })
+            })
+        {
             return false;
         }
         // La ricostruzione deve tornare con quello che si vede adesso: le carte lette con sicurezza
@@ -2338,6 +2359,7 @@ impl Assistant {
             self.record_entry(t, true, identified, evidence.map(|v| (v.img.clone(), v.vis)));
         } else {
             self.pos = p;
+            self.rec.write(&self.pos);
         }
         self.vision.gap = false;
         self.vision.sightings.resume_from(self.pos.hand);
@@ -2591,6 +2613,7 @@ impl Assistant {
         self.vision.gaps.push(self.history.len());
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         self.pos = p;
+        self.rec.write(&self.pos);
         self.vision.gap = false;
         self.vision.sightings.resume_from(p.hand);
         self.vision.guessed_leader = Some(self.vision.sightings.frame);
@@ -3156,6 +3179,7 @@ impl Assistant {
         p.opp_hand_len = 0;
         p.tricks = 20;
         self.pos = p;
+        self.rec.write(&self.pos);
         self.changed();
         self.vision.last = None;
         self.vision.status = "Partita finita: le ultime prese non si sono viste (punti non verificati)".into();
@@ -3829,7 +3853,9 @@ impl Assistant {
                 }
                 Step::Over => {
                     let mine = self.pos.points[ME as usize];
-                    let (t, col) = if self.vision.inconsistent || !self.vision.gaps.is_empty() {
+                    let (t, col) = if self.vision.inconsistent || !self.vision.gaps.is_empty()
+                        || !self.rec.history_matches(&self.pos)
+                    {
                         ("Partita terminata: punti da verificare".to_string(), GOLD)
                     } else {
                         match mine {
@@ -5178,6 +5204,61 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_endgame_exports_provisional_points_without_a_winner() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        assert!(a.rec.history_matches(&a.pos));
+        a.finish_unseen();
+        let json: serde_json::Value = serde_json::from_str(&a.rec.to_json(&a.pos)).unwrap();
+        assert_eq!(json["finita"], true);
+        assert_eq!(json["storico_ricostruibile"], false);
+        assert!(json.get("risultato").is_none());
+        assert_eq!(json["punti_correnti"], serde_json::json!(a.pos.points));
+        a.undo();
+        assert!(a.rec.history_matches(&a.pos));
+    }
+
+    #[test]
+    fn history_replay_rejects_a_wrong_player_or_trick_number() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        assert!(a.rec.history_matches(&a.pos));
+        let event = a.rec.events.last_mut().unwrap();
+        let Event::Giocata { chi, .. } = event else { panic!("attesa una giocata") };
+        *chi = record::who(OPP);
+        assert!(!a.rec.history_matches(&a.pos));
+        let Event::Giocata { chi, presa, .. } = a.rec.events.last_mut().unwrap() else { unreachable!() };
+        *chi = record::who(ME);
+        *presa += 1;
+        assert!(!a.rec.history_matches(&a.pos));
+    }
+
+    #[test]
+    fn rebuild_replays_confirmed_cards_and_fills_the_missing_reply() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let played = Scene {
+            my_slot: Some(seen(10, 4.0)),
+            opp_slot: Some(seen(13, 4.0)),
+            hand: [20, 30].map(|c| seen(c, 4.0)).to_vec(),
+            ..Default::default()
+        };
+        let current = Scene {
+            hand: [20, 30, 31].map(|c| seen(c, 4.0)).to_vec(),
+            ..Default::default()
+        };
+        for scene in [&played, &played, &current, &current] {
+            a.vision.sightings.update(scene);
+        }
+        assert!(a.rebuild(&current));
+        assert_eq!(a.pos.tricks, 1);
+        assert_eq!(a.pos.hand.to_vec(), [20, 30, 31]);
+        assert!(a.rec.history_matches(&a.pos));
+        assert_eq!(a.tricks[0].lead, 10);
+        assert_eq!(a.tricks[0].follow, 13);
+    }
+
+    #[test]
     fn records_games() {
         let root = std::env::temp_dir().join(format!("brismaster-test-rec-{}", std::process::id()));
         let dir = root.join("Partite");
@@ -5221,6 +5302,7 @@ mod tests {
         let path = a.rec.path().to_path_buf();
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["finita"], true);
+        assert_eq!(v["storico_ricostruibile"], true);
         assert_eq!(v["risultato"]["punti_miei"], g.points[0]);
         let ev = v["eventi"].as_array().unwrap();
         assert_eq!(ev[0]["tipo"], "briscola");

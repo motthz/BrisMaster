@@ -460,15 +460,18 @@ impl Memory {
 }
 
 pub(super) fn save_atomic(path: &std::path::Path, value: &impl Serialize) -> std::io::Result<()> {
+    save_bytes_atomic(path, &serde_json::to_vec(value)?)
+}
+
+pub(crate) fn save_bytes_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let result = (|| {
-        let bytes = serde_json::to_vec(value)?;
         let mut file = std::fs::File::create(&temp)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         replace(&temp, path)

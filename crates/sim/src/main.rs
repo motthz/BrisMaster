@@ -107,6 +107,15 @@ fn chunk_cached(player: &str, opponent: &str, seed: u64, start: u64, end: u64) -
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
         .collect();
+    // Nomi troppo lunghi per il file system: si accorciano con un'impronta.
+    let key = if key.len() > 200 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        format!("{}_{:016x}", &key[..120], h.finish())
+    } else {
+        key
+    };
     let path = std::path::Path::new(&dir).join(key);
     let cached: Option<Vec<MatchStats>> = std::fs::read_to_string(&path)
         .ok()
@@ -120,14 +129,20 @@ fn chunk_cached(player: &str, opponent: &str, seed: u64, start: u64, end: u64) -
     })
 }
 
-/// Mazzi per blocco di salvataggio.
+/// Mazzi per blocco di salvataggio della prova sequenziale.
 const CHUNK: u64 = 250;
+
+/// Mazzi per blocco di salvataggio dei confronti (BRISCOLA_SIM_CHUNK per cambiarlo).
+fn chunk() -> u64 {
+    std::env::var("BRISCOLA_SIM_CHUNK").ok().and_then(|x| x.parse().ok()).filter(|&x| x > 0).unwrap_or(CHUNK)
+}
 
 /// Risultati per mazzo dei primi `deals` mazzi, a blocchi salvati (vedi `chunk_cached`).
 fn deals_cached(player: &str, opponent: &str, deals: u64, seed: u64) -> Vec<MatchStats> {
     let mut out = Vec::with_capacity(deals as usize);
-    for start in (0..deals).step_by(CHUNK as usize) {
-        out.extend(chunk_cached(player, opponent, seed, start, (start + CHUNK).min(deals)));
+    let chunk = chunk();
+    for start in (0..deals).step_by(chunk as usize) {
+        out.extend(chunk_cached(player, opponent, seed, start, (start + chunk).min(deals)));
     }
     out
 }

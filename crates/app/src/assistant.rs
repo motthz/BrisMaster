@@ -1295,6 +1295,26 @@ impl Assistant {
             self.vision.anchor = None;
             self.vision.forced_anchor = None;
         }
+        // La prima mano stabile dopo la lacuna conserva sia la risposta che la
+        // pescata, anche se il filtro temporale sta ancora mostrando la vecchia mano.
+        if self.vision.interrupted_lead.is_some() && self.vision.away == 0 {
+            let ids = |s: &Scene| -> Option<CardSet> {
+                if s.hand.len() != 3 || s.my_slot.is_some() || s.opp_slot.is_some() { return None; }
+                let mut cards = CardSet::EMPTY;
+                for v in &s.hand {
+                    let (c, margin) = v.best(CardSet::FULL)?;
+                    if margin < AUTO_MARGIN || v.partial || v.recovered_outline { return None; }
+                    cards.insert(c);
+                }
+                (cards.len() == 3).then_some(cards)
+            };
+            if ids(scene).is_some_and(|hand| self.vision.scene.as_ref().and_then(ids) == Some(hand)) {
+                self.recover_reply_after_gap(scene);
+            }
+        }
+        if self.vision.gap && self.pos.deck_len == 0 {
+            self.recover_own_opening_after_gap(scene);
+        }
         let mut settled = self.settle(scene);
         crate::vision::zones::enforce(&mut settled);
         let scene = &settled;
@@ -1373,7 +1393,10 @@ impl Assistant {
         }
         self.vision.sightings.update(scene);
         if self.vision.gap && prev == sig {
-            self.recover_reply_after_gap(scene);
+            if !self.recover_reply_after_gap(scene) && self.pos.deck_len == 0
+                && self.pos.table.is_some() && self.pos.step() == Step::OppMove {
+                self.resync(scene);
+            }
         }
         // Una carta in più nella mano piena, mentre non si pesca, è un fantasma; e così una carta
         // che la partita non ha in una mano con le carte giuste di numero (una mia letta male): non
@@ -2334,8 +2357,11 @@ impl Assistant {
             s.count >= 2 && s.last == self.vision.sightings.frame);
         // Dopo più buchi si può vedere bene la faccia senza sapere con certezza
         // il numero della presa. In quel caso resta solo nella posizione corrente.
-        let record_lead = done == 1 && pos.table.is_some() && self.vision.gaps.is_empty()
-            && pos.played.len() == 2 * u32::from(pos.tricks)
+        let intact = self.vision.gaps.is_empty() && pos.played.len() == 2 * u32::from(pos.tricks);
+        let new_opening = endgame_reply && mine_on_table && identified && !weak && self.vision.gap
+            && pos.table.is_some_and(|lead| self.vision.sightings.table[lead as usize].last < self.vision.sightings.last_empty_table)
+            && self.vision.sightings.my_side[t as usize].first > self.vision.sightings.last_empty_table;
+        let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening)
             && evidence.is_some() && before_lead.allowed().contains(t) && !before_lead.played.contains(t);
         if record_lead && led && pos.deck_len == 0 && !weak {
             // A mazzo finito l'apertura successiva rivela chi ha preso. Prova
@@ -2355,7 +2381,11 @@ impl Assistant {
                 return true;
             }
         }
-        if unchanged_hand { return false; }
+        if unchanged_hand && !(new_opening && record_lead && pos.allowed().iter().any(|reply| {
+            let mut trial = pos;
+            trial.enter(reply).flatten().is_some() && trial.leader == ME && trial.enter(t).is_some()
+                && trial.hand == p.hand
+        })) { return false; }
         self.vision.gaps.push(self.history.len());
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         if record_lead {

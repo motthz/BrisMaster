@@ -2,6 +2,29 @@
 use super::*;
 
 impl Assistant {
+    pub(super) fn recover_own_opening_after_gap(&mut self, scene: &Scene) {
+        let Some((entries, time, lead)) = self.vision.interrupted_lead else { return };
+        if entries != self.history.len() || self.pos.table != Some(lead)
+            || self.pos.step() != Step::MyMove || self.pos.hand.len() != 3
+            || self.vision.now_ms.is_none_or(|t| t.saturating_sub(time) > 4800)
+            || scene.opp_slot.is_some() || scene.hand.len() != 1 { return; }
+        let certain = |v: &CardView| v.best(CardSet::FULL)
+            .filter(|(_, m)| !v.partial && !v.recovered_outline && *m >= 2.0 * AUTO_MARGIN).map(|x| x.0);
+        let (Some(open), Some(held)) = (scene.my_slot.as_ref().and_then(certain), certain(&scene.hand[0])) else { return };
+        if open == held || !self.pos.hand.contains(open) || !self.pos.hand.contains(held) { return; }
+        let Some(previous) = &self.vision.scene else { return };
+        let after_reply = self.pos.hand.iter().filter(|&c| c == open || c == held).collect::<CardSet>();
+        if previous.my_slot.is_some() || previous.opp_slot.is_some() || previous.hand.len() != 2
+            || previous.hand.iter().filter_map(certain).collect::<CardSet>() != after_reply { return; }
+        let reply = self.pos.hand.minus(after_reply).iter().next().unwrap();
+        let mut trial = self.pos;
+        if trial.enter(reply).flatten().is_none() || trial.leader != ME || trial.enter(open).is_none() { return; }
+        self.record_entry(reply, false, false, None);
+        self.record_entry(open, false, false, None);
+        self.vision.interrupted_lead = None;
+        self.vision.gap = false;
+    }
+
     pub(super) fn repair_missing_reply(&mut self) {
         let [gap] = self.vision.gaps.as_slice() else { return };
         let gap = *gap;

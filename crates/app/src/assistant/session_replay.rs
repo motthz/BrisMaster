@@ -642,3 +642,18 @@ fn measure_advice_time() {
         }
     }
 }
+
+/// Soglie individuali: un miglioramento medio non può nascondere una regressione.
+#[test]
+fn interrupted_games_preserve_history_score_and_advice() {
+    for (seed, correct, ready) in [(1, 40, 11), (2, 40, 5), (31, 35, 3), (42, 40, 18)] {
+        let (r, points) = synthetic_session(seed, Window::CaptureLoss);
+        assert!(r.correct >= correct, "seed {seed}: {r:?}");
+        assert!(r.ready_with_correct_position >= ready, "seed {seed}: {r:?}");
+        assert_eq!(r.wrong_identified + r.duplicate_events, 0, "seed {seed}");
+        if correct == 40 {
+            assert_eq!(r.points, points, "seed {seed}");
+            assert_eq!(r.tricks, 20, "seed {seed}");
+        }
+    }
+}

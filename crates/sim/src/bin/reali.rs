@@ -57,6 +57,9 @@ impl Real {
 
     /// Dalla partita salvata dall'app (oggetto con `eventi`).
     fn parse(name: &str, v: &Value) -> Result<Real, String> {
+        if v["storico_ricostruibile"] == false {
+            return Err("storico non ricostruibile".into());
+        }
         let ev = v["eventi"].as_array().ok_or("manca 'eventi'")?;
         let card = |e: &Value| -> Result<Card, String> {
             let c = e["carta"]["id"].as_u64().ok_or("carta senza id")?;
@@ -503,6 +506,14 @@ mod tests {
             }
         }
         serde_json::json!({ "versione_app": "test", "finita": true, "eventi": ev })
+    }
+
+    #[test]
+    fn provisional_records_are_excluded_but_legacy_records_remain_readable() {
+        let mut record = fake_record(42, briscola_core::net::policy());
+        assert!(Real::parse("legacy", &record).is_ok());
+        record["storico_ricostruibile"] = false.into();
+        assert!(Real::parse("provvisoria", &record).is_err());
     }
 
     #[test]

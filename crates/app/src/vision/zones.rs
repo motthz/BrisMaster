@@ -59,43 +59,61 @@ pub(super) fn apply(scene: &mut Scene, area: Area, geom: Geom) {
 }
 
 pub(crate) fn assign(scene: &mut Scene, zones: [Option<Bounds>; 4]) {
-    let groups = [scene.trump.as_slice(), scene.hand.as_slice(), scene.my_slot.as_slice(), scene.opp_slot.as_slice()];
-    let mut by_role: [Vec<&CardView>; 4] = Default::default();
-    let mut changed = false;
-    for (role, cards) in groups.into_iter().enumerate() {
-        for card in cards {
-            let [l, t, r, b] = card.at;
-            let (x, y) = ((l + r) / 2.0, (t + b) / 2.0);
-            let mut matches = zones.iter().enumerate().filter_map(|(i, bounds)| {
-                let [left, top, right, bottom] = (*bounds)?;
-                (l < r && t < b && (left..=right).contains(&x) && (top..=bottom).contains(&y)).then_some(i)
-            });
-            let target = matches.next().unwrap_or(role);
-            if matches.next().is_some() {
-                return;
-            }
-            changed |= role != target;
-            by_role[target].push(card);
-        }
-    }
-    // Mantieni le dimensioni della mano e della presa. Una giocata solitaria
-    // può cambiare lato, purché ciascuna casella contenga al massimo una carta.
-    if !changed || by_role[0].len() != groups[0].len() || by_role[1].len() != groups[1].len()
-        || by_role[2].len() > 1 || by_role[3].len() > 1
-    {
+    scene.manual_zones = zones;
+    enforce(scene);
+}
+
+pub(crate) fn enforce(scene: &mut Scene) {
+    let zones = scene.manual_zones;
+    if zones.iter().all(Option::is_none) {
         return;
     }
-    let [trump, hand, mine, opponent] = by_role;
-    let mut hand: Vec<_> = hand.into_iter().cloned().collect();
-    if hand.as_slice().iter().zip(&scene.hand).any(|(new, old)| new.at != old.at) {
-        hand.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]));
+    let groups = [
+        scene.trump.take().into_iter().collect(),
+        std::mem::take(&mut scene.hand),
+        scene.my_slot.take().into_iter().collect(),
+        scene.opp_slot.take().into_iter().collect(),
+    ];
+    let mut by_role: [Vec<(usize, CardView)>; 4] = Default::default();
+    for (role, cards) in groups.into_iter().enumerate() {
+        for card in cards {
+            let mut matches = zones.iter().enumerate().filter_map(|(i, bounds)| {
+                bounds.filter(|&bounds| contains_card(bounds, card.at)).map(|_| i)
+            });
+            let target = match matches.next() {
+                Some(target) if matches.next().is_none() => target,
+                None if zones[role].is_none() => role,
+                _ => continue,
+            };
+            by_role[target].push((role, card));
+        }
     }
-    *scene = Scene {
-        trump: trump.first().map(|&card| card.clone()),
-        hand,
-        my_slot: mine.first().map(|&card| card.clone()),
-        opp_slot: opponent.first().map(|&card| card.clone()),
+
+    let [trump, hand, mine, opponent] = by_role;
+    let one = |mut cards: Vec<(usize, CardView)>, role| {
+        if cards.len() == 1 {
+            return cards.pop().map(|(_, card)| card);
+        }
+        // In caso di collisione conserva solo il candidato già assegnato al
+        // ruolo dal rilevatore, purché abbia superato la verifica geometrica.
+        cards.into_iter().find(|(original, _)| *original == role).map(|(_, card)| card)
     };
+    let moved_to_hand = hand.iter().any(|(original, _)| *original != 1);
+    scene.hand = hand.into_iter().map(|(_, card)| card).collect();
+    if moved_to_hand {
+        scene.hand.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]));
+    }
+    scene.trump = one(trump, 0);
+    scene.my_slot = one(mine, 2);
+    scene.opp_slot = one(opponent, 3);
+}
+
+fn contains_card([left, top, right, bottom]: Bounds, [l, t, r, b]: Bounds) -> bool {
+    let (x, y) = ((l + r) * 0.5, (t + b) * 0.5);
+    l < r && t < b
+        && (left..right).contains(&x) && (top..bottom).contains(&y)
+        && (r.min(right) - l.max(left)) * (b.min(bottom) - t.max(top))
+            >= 0.5 * (r - l) * (b - t)
 }
 
 #[derive(Default)]
@@ -228,6 +246,7 @@ mod tests {
             hand: vec![card(0.1)],
             my_slot: Some(card(0.7)),
             opp_slot: Some(card(0.5)),
+            ..Scene::default()
         };
         let zones = [
             Some([0.0, 0.3, 0.2, 0.7]), Some([0.2, 0.3, 0.4, 0.7]),
@@ -241,14 +260,35 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_zones_and_missing_roles_keep_the_automatic_reading() {
+    fn overlapping_zones_reject_an_ambiguous_card() {
         let mut scene = Scene { my_slot: Some(card(0.5)), ..Scene::default() };
         let overlapping = Some([0.3, 0.3, 0.7, 0.7]);
         assign(&mut scene, [None, None, overlapping, overlapping]);
-        assert!(scene.my_slot.is_some() && scene.opp_slot.is_none());
-        assign(&mut scene, [None, overlapping, None, None]);
-        assert!(scene.my_slot.is_some() && scene.opp_slot.is_none());
-        assign(&mut scene, [None, None, None, overlapping]);
-        assert!(scene.my_slot.is_none() && scene.opp_slot.is_some());
+        assert!(scene.my_slot.is_none() && scene.opp_slot.is_none());
+    }
+
+    #[test]
+    fn configured_role_rejects_a_card_outside_its_zone() {
+        let mut scene = Scene { opp_slot: Some(card(0.1)), hand: vec![card(0.5)], ..Scene::default() };
+        assign(&mut scene, [None, None, None, Some([0.3, 0.3, 0.4, 0.7])]);
+        assert!(scene.opp_slot.is_none());
+        assert_eq!(scene.hand.len(), 1);
+    }
+
+    #[test]
+    fn a_card_mostly_outside_is_rejected_even_if_its_center_is_inside() {
+        let mut scene = Scene { my_slot: Some(card(0.5)), ..Scene::default() };
+        assign(&mut scene, [None, None, Some([0.48, 0.49, 0.52, 0.51]), None]);
+        assert!(scene.my_slot.is_none());
+    }
+
+    #[test]
+    fn enforcing_zones_after_a_swap_restores_the_roles() {
+        let mut scene = Scene { my_slot: Some(card(0.3)), opp_slot: Some(card(0.7)), ..Scene::default() };
+        assign(&mut scene, [None, None, Some([0.2, 0.3, 0.4, 0.7]), Some([0.6, 0.3, 0.8, 0.7])]);
+        std::mem::swap(&mut scene.my_slot, &mut scene.opp_slot);
+        enforce(&mut scene);
+        assert_eq!(scene.my_slot.unwrap().at, card(0.3).at);
+        assert_eq!(scene.opp_slot.unwrap().at, card(0.7).at);
     }
 }

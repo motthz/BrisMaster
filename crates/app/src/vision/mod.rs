@@ -84,6 +84,7 @@ pub fn hsv(p: [u8; 3]) -> (f32, u8, u8) {
 /// Quello che si vede sul tavolo in un istante.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
+    pub(crate) manual_zones: [Option<[f32; 4]>; 4],
     /// La briscola scoperta sotto il mazzo (spesso coperta in parte dal mazzo).
     pub trump: Option<CardView>,
     /// Carta giocata dall'avversario (in alto al centro).

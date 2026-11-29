@@ -2,7 +2,7 @@
 //! riscritto a ogni carta inserita, così resta anche se la partita non viene finita.
 //! Si salva solo la partita per cui l'utente accende la registrazione (spenta di default).
 
-use crate::assistant::{Position, ME};
+use crate::assistant::{Position, Step, ME, OPP};
 use briscola_core::ai::MoveEval;
 use briscola_core::cards::{self, Card};
 use serde::Serialize;
@@ -94,7 +94,6 @@ pub enum Event {
         presa: u8,
         chi: &'static str,
         carta: CardRec,
-        #[serde(skip)]
         identificata: bool,
         #[serde(skip)]
         ritaglio: Option<(crate::vision::Img, [f32; 2])>,
@@ -153,6 +152,8 @@ struct File<'a> {
     versione_app: &'a str,
     inizio: &'a str,
     finita: bool,
+    storico_ricostruibile: bool,
+    punti_correnti: [u8; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     risultato: Option<Outcome>,
     eventi: &'a [Event],
@@ -185,13 +186,43 @@ impl Recorder {
         self.file.as_ref().map_or(&self.dir, |(_, p)| p)
     }
 
-    pub fn to_json(&self, pos: &Position) -> String {
-        let finita = pos.tricks >= 20;
-        let risultato = finita.then(|| {
+    /// Verifica l'ordine, i ruoli e le regole dal primo evento. Un salto
+    /// della posizione non deve apparire come un risultato certo nel file.
+    pub(crate) fn history_matches(&self, expected: &Position) -> bool {
+        let mut pos = Position::default();
+        for event in &self.events {
+            let card = match event {
+                Event::Briscola { carta } if pos.step() == Step::Trump => carta.id,
+                Event::PrimoDiMano { chi } if pos.step() == Step::First => {
+                    let player = match *chi {
+                        "io" => ME,
+                        "avversario" => OPP,
+                        _ => return false,
+                    };
+                    pos.set_first(player);
+                    continue;
+                }
+                Event::Pescata { carta } if matches!(pos.step(), Step::Draw(_)) => carta.id,
+                Event::Giocata { presa, chi, carta, .. }
+                    if matches!(pos.step(), Step::MyMove | Step::OppMove)
+                        && *presa == pos.tricks + 1 && *chi == who(pos.to_move()) => carta.id,
+                _ => return false,
+            };
+            if card >= cards::NUM_CARDS as Card || pos.enter(card).is_none() {
+                return false;
+            }
+        }
+        &pos == expected
+    }
+
+    fn file_view(&self, pos: &Position) -> File<'_> {
+        let finita = pos.step() == Step::Over;
+        let storico_ricostruibile = self.history_matches(pos);
+        let risultato = (finita && storico_ricostruibile).then(|| {
             let mine = pos.points[ME as usize];
             Outcome {
                 punti_miei: mine,
-                punti_avversario: pos.points[1 - ME as usize],
+                punti_avversario: pos.points[OPP as usize],
                 esito: match mine {
                     61.. => "vinta",
                     60 => "pareggio",
@@ -199,9 +230,19 @@ impl Recorder {
                 },
             }
         });
-        let inizio = self.file.as_ref().map_or("", |(s, _)| s);
-        let f = File { versione_app: crate::update::CURRENT, inizio, finita, risultato, eventi: &self.events };
-        serde_json::to_string_pretty(&f).unwrap()
+        File {
+            versione_app: crate::update::CURRENT,
+            inizio: self.file.as_ref().map_or("", |(s, _)| s),
+            finita,
+            storico_ricostruibile,
+            punti_correnti: pos.points,
+            risultato,
+            eventi: &self.events,
+        }
+    }
+
+    pub fn to_json(&self, pos: &Position) -> String {
+        serde_json::to_string_pretty(&self.file_view(pos)).unwrap()
     }
 
     /// Accende o spegne la registrazione di questa partita: accesa la salva tutta, anche
@@ -238,7 +279,7 @@ impl Recorder {
             self.file = Some((now.format("%Y-%m-%d %H:%M:%S").to_string(), path));
         }
         let path = &self.file.as_ref().unwrap().1;
-        let res = std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(path, self.to_json(pos)));
+        let res = crate::vision::memory::save_bytes_atomic(path, self.to_json(pos).as_bytes());
         self.error = res.err().map(|e| format!("Impossibile salvare la partita: {e}"));
     }
 }

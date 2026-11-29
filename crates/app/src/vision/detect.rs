@@ -1920,17 +1920,17 @@ pub fn last_card_l() -> f32 {
 
 /// Trova e riconosce le carte scoperte.
 pub fn analyze(img: &Img) -> Analysis {
-    analyze_mode(img, false)
+    analyze_mode(img, false, false)
 }
 
-fn analyze_mode(img: &Img, small: bool) -> Analysis {
-    let a = analyze_once(img, small);
+fn analyze_mode(img: &Img, small: bool, briscola_contours: bool) -> Analysis {
+    let a = analyze_once(img, small, briscola_contours);
     // Una carta presa con le regole dei mazzi sconosciuti dove le altre carte sono chiaramente di un
     // mazzo noto è quasi sempre un rettangolo sbagliato (un pezzo di tavolo con la briscola), che
     // in più toglie il posto alle carte vere: si rilegge lo schermo senza quelle regole.
     if UNKNOWN_ON_KNOWN.with(|u| u.replace(false)) && !off("SENZA_RILETTURA") {
         NO_UNKNOWN.with(|n| n.set(true));
-        let b = analyze_once(img, small);
+        let b = analyze_once(img, small, briscola_contours);
         NO_UNKNOWN.with(|n| n.set(false));
         UNKNOWN_ON_KNOWN.with(|u| u.set(false));
         return b;
@@ -1949,7 +1949,7 @@ fn no_unknown() -> bool {
     NO_UNKNOWN.with(|n| n.get())
 }
 
-fn analyze_once(img: &Img, small: bool) -> Analysis {
+fn analyze_once(img: &Img, small: bool, briscola_contours: bool) -> Analysis {
     // Schermo senza colori: quasi nessun punto colorato.
     let (mut n, mut tinted) = (0usize, 0usize);
     for p in img.px.iter().step_by(7) {
@@ -2041,7 +2041,15 @@ fn analyze_once(img: &Img, small: bool) -> Analysis {
     // rettangoli dubbi.)
     let known = a.cards.iter().filter(|c| !c.partial() && c.score >= KNOWN_DECK).count();
     let whole = a.cards.iter().filter(|c| !c.partial()).count();
-    let unknown_deck = whole == 0 || known * 2 < whole || off("SENZA_NOTO");
+    // Su una schermata di Briscola con carte piccole i pochi contorni già
+    // trovati possono riconoscere il mazzo senza coprire tutte le giocate.
+    const SMALL_CARD_HEIGHT_RATIO: f32 = 0.16;
+    let compact = briscola_contours && a.card_l > 0.0
+        && a.card_l <= SMALL_CARD_HEIGHT_RATIO * img.h as f32;
+    // Su uno sfondo che il filtro scambia per carta, i contorni possono
+    // separare carte che il filtro dei bianchi fonde con il tavolo.
+    let light_table = briscola_contours && white_background && !off("BRIS_SENZA_CONTORNI_TAVOLO_CHIARO");
+    let unknown_deck = whole == 0 || known * 2 < whole || compact || light_table || off("SENZA_NOTO");
     {
         let unknown_rule = |c: &Found| c.alone || (!c.partial() && c.score < ACCEPT);
         let sure: Vec<&Found> = a.cards.iter().filter(|c| !unknown_rule(c) && c.score >= ACCEPT).collect();
@@ -2823,7 +2831,7 @@ fn compact_cards(img: &Img, analysis: &Analysis) -> Option<Analysis> {
 
 fn detect_briscola(img: &Img, small: bool) -> Scene {
     let ta = std::time::Instant::now();
-    let mut a = analyze_mode(img, small);
+    let mut a = analyze_mode(img, small, true);
     if std::env::var_os("TEMPI").is_some() {
         eprintln!("  analisi: {:?}", ta.elapsed());
     }

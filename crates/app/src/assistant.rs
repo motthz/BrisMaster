@@ -2390,7 +2390,12 @@ impl Assistant {
     /// schermo sono la verifica, quindi qui bastano anche avvistamenti brevi o poco sicuri.
     fn catch_up(&mut self, scene: &Scene) -> bool {
         let pos = self.pos;
-        if matches!(pos.step(), Step::Trump | Step::First | Step::Over) || self.vision.confirm.is_some() {
+        if matches!(pos.step(), Step::Trump | Step::First | Step::Over) {
+            return false;
+        }
+        let pending_reply = self.vision.confirm.is_some();
+        if pending_reply && (pos.step() != Step::OppMove || pos.table.is_none()
+            || !self.vision.confirm.as_ref().is_some_and(|confirm| confirm.step == Step::OppMove)) {
             return false;
         }
         let read = |v: &CardView| {
@@ -2427,6 +2432,20 @@ impl Assistant {
         let Some(moves) = CatchUpSearch::solve(pos, target, table, &self.vision.sightings) else {
             return false;
         };
+        if pending_reply {
+            // La proposta incerta può essere superata solo da una risposta
+            // avvistata dopo l'apertura e da una pescata che la segue.
+            let [reply, draw, ..] = moves.as_slice() else { return false };
+            let sights = &self.vision.sightings;
+            let opening = sights.table[pos.table.unwrap() as usize];
+            let answer = sights.table[*reply as usize];
+            let drawn = sights.hand[*draw as usize];
+            if pos.deck_len <= 2 || !target.contains(*draw) || opening.count == 0
+                || answer.first < opening.first || drawn.count == 0 || drawn.first <= answer.first
+            {
+                return false;
+            }
+        }
         self.record_recovered_moves(moves);
         true
     }
@@ -6147,6 +6166,37 @@ mod tests {
         assert!(a.pos.played.contains(13));
         assert!(!a.pos.played.contains(12));
         assert!(a.vision.confirm.is_none());
+    }
+
+    #[test]
+    fn observed_reply_and_draw_can_replace_a_pending_guess() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let played = Scene {
+            my_slot: Some(seen(10, 4.0)),
+            opp_slot: Some(seen(13, 4.0)),
+            ..Default::default()
+        };
+        a.vision.sightings.update(&played);
+        a.vision.confirm = Some(Confirm {
+            step: Step::OppMove, card: 12,
+            img: played.opp_slot.as_ref().unwrap().img.clone(),
+            vis: crate::vision::WHOLE, texture: None,
+        });
+        let current = Scene {
+            hand: [20, 30, 31].map(|c| seen(c, 4.0)).to_vec(),
+            ..Default::default()
+        };
+        a.vision.sightings.update(&current);
+        assert!(!a.catch_up(&current));
+        a.vision.sightings.update(&current);
+        assert!(a.catch_up(&current));
+        assert_eq!(a.pos.tricks, 1);
+        assert_eq!(a.pos.hand.to_vec(), [20, 30, 31]);
+        assert!(a.pos.played.contains(13));
+        assert!(!a.pos.played.contains(12));
+        assert!(a.vision.confirm.is_none());
+        assert!(a.vision.gaps.is_empty());
     }
 
     #[test]

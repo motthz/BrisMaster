@@ -356,6 +356,7 @@ fn count(scene: &Scene) -> usize {
 /// si trova meno di quello che c'era, si rilegge tutto lo schermo e la zona si aggiorna.
 fn focused_scene(img: &Img) -> Scene {
     let mut scene = focused_scene_inner(img);
+    detect::recover_adjacent_play(img, &mut scene);
     place_table(&mut scene);
     scene
 }

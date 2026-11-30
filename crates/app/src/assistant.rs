@@ -2377,9 +2377,15 @@ impl Assistant {
         // Dopo più buchi si può vedere bene la faccia senza sapere con certezza
         // il numero della presa. In quel caso resta solo nella posizione corrente.
         let intact = self.vision.gaps.is_empty() && pos.played.len() == 2 * u32::from(pos.tricks);
-        let new_opening = endgame_reply && mine_on_table && identified && !weak && self.vision.gap
-            && pos.table.is_some_and(|lead| self.vision.sightings.table[lead as usize].last < self.vision.sightings.last_empty_table)
-            && self.vision.sightings.my_side[t as usize].first > self.vision.sightings.last_empty_table;
+        let opening_sight = if mine_on_table { &self.vision.sightings.my_side } else { &self.vision.sightings.their_side };
+        let empty_frame = self.vision.sightings.last_empty_table;
+        let new_opening = endgame_reply && identified && !weak && self.vision.gap
+            && pos.table.is_some_and(|lead| {
+                let old = &self.vision.sightings.table[lead as usize];
+                old.count > 0 && old.last < empty_frame
+            })
+            && opening_sight[t as usize].first > empty_frame
+            && (mine_on_table || (missing.is_empty() && new.is_empty() && hand.len() == pos.hand.len() as usize));
         // Una pescata completa dopo la nostra apertura fissa la presa successiva
         // anche quando resta ignota la risposta avversaria di una presa precedente.
         let one_draw = led && pos.deck_len > 2 && pos.hand.len() == 2 && hand.len() == 3
@@ -2387,7 +2393,7 @@ impl Assistant {
             && self.vision.gap && !hand.contains(&t) && scene.my_slot.is_none();
         let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening || one_draw)
             && evidence.is_some() && before_lead.allowed().contains(t) && !before_lead.played.contains(t);
-        if record_lead && led && pos.deck_len == 0 && !weak {
+        if record_lead && led && pos.deck_len == 0 && !weak && (!unchanged_hand || new_opening) {
             // A mazzo finito l'apertura successiva rivela chi ha preso. Prova
             // ogni risposta legale e accetta soltanto una soluzione unica.
             let mut replies = pos.allowed().iter().filter(|&reply| {
@@ -2407,7 +2413,7 @@ impl Assistant {
         }
         if unchanged_hand && !(new_opening && record_lead && pos.allowed().iter().any(|reply| {
             let mut trial = pos;
-            trial.enter(reply).flatten().is_some() && trial.leader == ME && trial.enter(t).is_some()
+            trial.enter(reply).flatten().is_some() && trial.leader == p.leader && trial.enter(t).is_some()
                 && trial.hand == p.hand
         })) { return false; }
         self.vision.gaps.push(self.history.len());
@@ -6343,18 +6349,16 @@ mod tests {
         a.pos.played = (0..40).filter(|c| ![0, 10, 11, 12, 20, 30].contains(c)).collect();
         assert!(a.enter(10));
         a.vision.gap = true;
-        a.vision.sightings.full_hands = vec![(1, vec![20, 30]), (2, vec![20, 30])];
-        a.vision.sightings.frame = 2;
         let scene = Scene { hand: [20, 30].map(|c| seen(c, 8.0)).to_vec(),
             opp_slot: Some(seen(11, 8.0)), ..Default::default() };
-        // Due briscole possibili possono entrambe battere l'Asso di Coppe.
-        a.pos.played.remove(2);
-        a.pos.played.insert(12);
-        assert!(!a.resync(&scene));
-        assert_eq!(a.pos.table, Some(10));
-        assert_eq!(a.pos.tricks, 17);
-        a.pos.played.insert(2);
-        a.pos.played.remove(12);
+        let mut before = scene.clone();
+        before.opp_slot = None;
+        before.my_slot = Some(seen(10, 8.0));
+        a.vision.sightings.update(&before);
+        before.my_slot = None;
+        a.vision.sightings.update(&before);
+        a.vision.sightings.update(&scene);
+        a.vision.sightings.update(&scene);
         assert!(a.resync(&scene));
         assert_eq!(a.pos.table, Some(11));
         assert_eq!(a.pos.tricks, 18);
@@ -6460,6 +6464,48 @@ mod tests {
         assert!(sights.on_table(12));
         assert_eq!(sights.opp_sight(12).count, 0);
         assert!(!sights.replayable_opp(12));
+    }
+
+    #[test]
+    fn opponent_opening_after_capture_gap_keeps_its_trick_number() {
+        for (extra, clear, unique) in [(34, true, true), (15, true, false), (34, false, false)] {
+            let mut a = manual_turn();
+            let remaining: CardSet = [11, 12, 14, 22, 30, extra].into_iter().collect();
+            a.pos = Position {
+                trump_card: Some(0),
+                trump_card_owner: Some(ME),
+                hand: [22, 30].into_iter().collect(),
+                played: CardSet::FULL.minus(remaining),
+                table: Some(11),
+                deck_len: 0,
+                opp_hand_len: 3,
+                tricks: 17,
+                to_draw: 0,
+                ..a.pos
+            };
+            a.vision.gap = true;
+            let hand = vec![seen(22, 8.0), seen(30, 8.0)];
+            let lead = Scene { hand: hand.clone(), my_slot: Some(seen(11, 8.0)), ..Default::default() };
+            a.vision.sightings.update(&lead);
+            if clear {
+                a.vision.sightings.update(&Scene { hand: hand.clone(), ..Default::default() });
+            }
+            let opening = Scene { hand, opp_slot: Some(seen(14, 8.0)), ..Default::default() };
+            a.vision.sightings.update(&opening);
+            a.vision.sightings.update(&opening);
+            assert_eq!(a.resync(&opening), clear);
+            if clear {
+                assert!(matches!(a.rec.events.last(), Some(Event::Giocata {
+                    presa: 19, chi: "avversario", carta, ..
+                }) if carta.id == 14));
+                assert_eq!(a.pos.played.contains(12), unique);
+                assert_eq!(a.vision.gaps.is_empty(), unique);
+                assert_eq!(a.pos.points[OPP as usize], if unique { 10 } else { 0 });
+            } else {
+                assert_eq!(a.pos.tricks, 17);
+                assert_eq!(a.pos.table, Some(11));
+            }
+        }
     }
 
     #[test]

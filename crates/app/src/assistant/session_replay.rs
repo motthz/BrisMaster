@@ -661,7 +661,7 @@ fn interrupted_games_preserve_history_score_and_advice() {
 #[test]
 #[ignore = "confronto a partire da immagini sintetiche"]
 fn fresh_capture_loss() {
-    for (seed, minimum, ready) in [(11781537, 40, 3), (719314, 40, 18), (805219, 37, 3), (710112, 40, 17)] {
+    for (seed, minimum, ready) in [(11781537, 40, 3), (719314, 40, 18), (805219, 40, 3), (710112, 40, 17)] {
         let (r, points) = synthetic_session(seed, Window::CaptureLoss);
         println!("RESULT {seed} {points:?} {}", serde_json::to_string(&r).unwrap());
         assert!(r.correct >= minimum && r.ready_with_correct_position >= ready, "seed={seed}");

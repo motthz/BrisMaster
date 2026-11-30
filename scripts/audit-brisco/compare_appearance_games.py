@@ -42,6 +42,7 @@ def read_log(path, require_success=False):
     roles = None
     key = None
     for line in lines:
+        line = re.sub(r"^test \S+ \.\.\. ", "", line)
         line = line.strip()
         if key is not None and line.startswith(f"{key[1]} seed={key[2]}: FALLITA storico delle giocate"):
             rows[key].update(prese_mancanti=0, scarto_punti=0)

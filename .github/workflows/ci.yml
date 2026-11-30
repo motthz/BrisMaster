@@ -6,6 +6,10 @@ on:
   pull_request:
 
 jobs:
+  riconoscimento:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/recognition.yml
+
   test:
     runs-on: windows-latest
     steps:

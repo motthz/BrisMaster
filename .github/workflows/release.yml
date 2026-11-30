@@ -15,7 +15,13 @@ permissions:
   contents: write
 
 jobs:
+  riconoscimento:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/recognition.yml
+
   windows:
+    needs: riconoscimento
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

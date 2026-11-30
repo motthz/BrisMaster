@@ -90,6 +90,24 @@ impl Manifest {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Checkpoint {
+    ms: u64,
+    status: &'static str,
+    position_correct: bool,
+    complete_position_correct: Option<bool>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct FirstRead {
+    trick: u8,
+    player: u8,
+    face: bool,
+    role: bool,
+    registered: bool,
+    confirmed: bool,
+}
+
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Report {
     first_visible: usize,
@@ -119,6 +137,9 @@ struct Report {
     empty_reads: usize,
     capture_errors: usize,
     first_incorrect_play: Option<(u8, u8)>,
+    checkpoints: Vec<Checkpoint>,
+    first_reads: Vec<FirstRead>,
+    plays: Vec<(u8, u8, &'static str)>,
 }
 
 struct Session {
@@ -194,17 +215,24 @@ impl Session {
         self.assistant.apply_reading(reading, |_| ms);
     }
 
-    fn check_turn(&mut self, ms: u64, turn: &Turn, played: CardSet, queue_delay_ms: u64) {
+    fn check_turn(&mut self, ms: u64, turn: &Turn, played: CardSet, queue_delay_ms: u64, truth: Option<&Game>) {
         let a = &self.assistant;
         let correct = a.pos.hand == turn.hand.iter().copied().collect()
             && a.pos.table == turn.table && a.pos.trump_card == Some(turn.trump)
             && a.pos.played == played;
+        let complete_position_correct = truth.map(|game| correct && a.pos.points == game.points
+            && a.pos.deck_len == game.deck_len && a.pos.leader == game.leader
+            && a.pos.to_move() == game.to_move());
+        let status;
         self.report.my_turns += 1;
         if a.pos.step() != Step::MyMove {
+            status = "phase";
             self.report.blocked_wrong_phase += 1;
         } else if a.vision.confirm.is_some() {
+            status = "confirmation";
             self.report.blocked_confirmation += 1;
         } else if a.screen_is_behind_with_lag(Some(|| Duration::from_millis(queue_delay_ms))) {
+            status = "screen";
             self.report.blocked_screen += 1;
         } else if !correct {
             if std::env::var_os("BRIS_ADVICE_TRACE").is_some() {
@@ -212,12 +240,17 @@ impl Session {
                     self.report.my_turns, a.partial_advice(), a.vision.stuck, a.pos.hand.to_vec(), turn.hand,
                     a.pos.table, turn.table, a.pos.played.to_vec(), played.to_vec());
             }
+            status = "wrong";
             self.report.ready_with_wrong_position += 1;
             self.report.wrong_position_with_partial_notice += usize::from(a.partial_advice());
         } else {
             self.report.correct_position_with_partial_notice += usize::from(a.partial_advice());
+            status = "ready";
             self.report.ready_with_correct_position += 1;
             self.unavailable_turns = 0;
+        }
+        self.report.checkpoints.push(Checkpoint { ms, status, position_correct: correct, complete_position_correct });
+        if status == "ready" {
             return;
         }
         self.report.first_unavailable_turn_ms.get_or_insert(ms);
@@ -237,18 +270,24 @@ impl Session {
         }
         for play in expected {
             let key = (play.trick, play.player);
-            match actual.remove(&key) {
+            let status = match actual.remove(&key) {
                 Some((card, identified)) if card == play.card => {
                     self.report.correct += 1;
                     self.report.correct_identified += usize::from(identified);
+                    self.report.plays.push((key.0, key.1, "correct"));
                     continue;
                 }
                 Some((_, identified)) => {
                     self.report.wrong += 1;
                     self.report.wrong_identified += usize::from(identified);
+                    "wrong"
                 }
-                None => self.report.missing += 1,
-            }
+                None => {
+                    self.report.missing += 1;
+                    "missing"
+                }
+            };
+            self.report.plays.push((key.0, key.1, status));
             self.report.first_incorrect_play.get_or_insert(key);
         }
         self.report.wrong += actual.len();
@@ -277,7 +316,7 @@ fn replay_briscola_annotata() {
         if let Some(turn) = frame.check_turn {
             let (index, _) = own_plays.next().unwrap();
             let played = manifest.plays[..index - index % 2].iter().map(|play| play.card).collect();
-            session.check_turn(frame.ms, &turn, played, frame.queue_delay_ms);
+            session.check_turn(frame.ms, &turn, played, frame.queue_delay_ms, None);
         }
     }
     println!("{}", serde_json::to_string(&session.finish(&manifest.plays)).unwrap());
@@ -372,12 +411,16 @@ fn synthetic_session(seed: u64, window: Window) -> (Report, [u8; 2]) {
             session.capture(ms, Some(&image), repeat == 0 && changed);
             if let Some((player, card)) = play.filter(|_| repeat == 0) {
                 session.report.first_visible += 1;
+                let mut face = false;
+                let mut role = false;
                 if let Some(scene) = &session.last_scene {
                     let views = [&scene.my_slot, &scene.opp_slot];
                     let matches = |view: &Option<CardView>| view.as_ref()
                         .and_then(|v| v.best(CardSet::FULL)).is_some_and(|(id, _)| id == card);
-                    session.report.first_face_correct += usize::from(views.iter().any(|v| matches(v)));
-                    session.report.first_face_and_side_correct += usize::from(matches(views[player as usize]));
+                    face = views.into_iter().any(matches);
+                    role = matches(views[player as usize]);
+                    session.report.first_face_correct += usize::from(face);
+                    session.report.first_face_and_side_correct += usize::from(role);
                 }
                 let entry = session.assistant.rec.events.iter().find_map(|event| match event {
                     Event::Giocata { presa, chi, carta, identificata, .. }
@@ -386,6 +429,9 @@ fn synthetic_session(seed: u64, window: Window) -> (Report, [u8; 2]) {
                 });
                 session.report.first_registered += usize::from(entry.is_some());
                 session.report.first_registered_confirmed += usize::from(entry == Some(true));
+                session.report.first_reads.push(FirstRead {
+                    trick, player, face, role, registered: entry.is_some(), confirmed: entry == Some(true),
+                });
             }
         }
         if std::env::var_os("BRIS_WINDOW_TRACE").is_some() {
@@ -412,7 +458,7 @@ fn synthetic_session(seed: u64, window: Window) -> (Report, [u8; 2]) {
                     hand: hand.clone(),
                     table: game.table,
                     trump: game.trump_card,
-                }, game.played, 0);
+                }, game.played, 0, Some(&game));
             }
             let choices = game.legal_moves().to_vec();
             let card = choices[rng.gen_range(0..choices.len())];
@@ -435,7 +481,11 @@ fn synthetic_session(seed: u64, window: Window) -> (Report, [u8; 2]) {
 fn window_changes_during_whole_games() {
     let selected = std::env::var("BRIS_STRESS_WINDOW").ok();
     let mut ran = 0;
-    let seeds = if std::env::var_os("BRIS_WINDOW_HOLDOUT").is_some() { [31, 42] } else { [1, 2] };
+    let seeds = match std::env::var("BRIS_WINDOW_SEED") {
+        Ok(seed) => vec![seed.parse().expect("BRIS_WINDOW_SEED deve essere un intero")],
+        Err(_) if std::env::var_os("BRIS_WINDOW_HOLDOUT").is_some() => vec![31, 42],
+        Err(_) => vec![1, 2],
+    };
     for seed in seeds {
         for window in [
             Window::Stable,

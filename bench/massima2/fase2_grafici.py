@@ -15,6 +15,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 R10000 = 0.3815
+# tempo per mossa misurato sul cloud (1 core); 1.280.000 e 2.480.000 solo misurati, non giocati
+TEMPI = [(20000, 0.12), (160000, 0.9), (320000, 1.8), (640000, 3.7), (1280000, 7.8), (2480000, 15.7)]
 MASSIMA = {"iter": 20000, "mani": 1000, "ucb": 0.7, "minimo": 0.25}
 
 def leggi(cartella):
@@ -69,7 +71,7 @@ def pannello(ax, pts, titolo, xlabel, logx, tendenza):
 
 def main():
     ris = leggi(sys.argv[1])
-    fig, axs = plt.subplots(3, 2, figsize=(12, 13))
+    fig, axs = plt.subplots(4, 2, figsize=(12, 17))
     iters = serie(ris, "iter_", MASSIMA["iter"])
     mani = serie(ris, "mani_", MASSIMA["mani"])
     ucb = serie(ris, "ucb_", MASSIMA["ucb"])
@@ -80,7 +82,7 @@ def main():
         "ucb": pannello(axs[1][0], ucb, "Esplorazione UCB (Massima = 0,7)", "costante c", False, None),
         "minimo": pannello(axs[1][1], minimo, "Minimo delle mani (Massima = 0,25)", "peso minimo", False, None),
     }
-    reti = [(k, *v) for k, v in ris.items() if k.startswith("rete_")]
+    reti = [(k, *v) for k, v in ris.items() if k.startswith("rete_") and not k.startswith("rete_dim_")]
     reti.sort(key=lambda r: (r[0].startswith("rete_grande"), int(re.search(r"(\d+)M", r[0]).group(1))))
     ax = axs[2][0]
     ax.axhspan(50 - R10000, 50 + R10000, color="#9aa5b1", alpha=0.25)
@@ -91,10 +93,21 @@ def main():
     for i, r in enumerate(reti): ax.annotate(f"{r[1]:.2f}", (i, r[3]), textcoords="offset points", xytext=(0, 3), ha="center", fontsize=7)
     ax.set_ylim(40, 52); ax.set_title("Rete autoallenata: partite di allenamento (milioni)", fontsize=10)
     ax.set_ylabel("% contro Massima", fontsize=8); ax.tick_params(labelsize=7); ax.grid(alpha=0.3, axis="y")
-    ax = axs[2][1]; ax.axis("off")
+    dim = serie(ris, "rete_dim_", None)
+    pannello(axs[2][1], dim, "Dimensione della rete (17M partite ciascuna)", "neuroni nascosti (scala log)", True, None)
+    axs[2][1].set_ylim(40, 52)
+    ax = axs[3][0]
+    tx = [p[0] for p in TEMPI]; ty = [p[1] for p in TEMPI]
+    ax.plot(tx, ty, "o-", color="#2563eb", lw=1.5, label="tempo per mossa (cloud, 1 core)")
+    for x, y in TEMPI: ax.annotate(f"{y:g} s", (x, y), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=7)
+    ax.axhline(2, color="#dc2626", ls="--", lw=1, label="limite 2 s per mossa")
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_title("Tempo per mossa contro iterazioni", fontsize=10); ax.set_xlabel("iterazioni per mossa (scala log)", fontsize=8)
+    ax.set_ylabel("secondi (scala log)", fontsize=8); ax.tick_params(labelsize=7); ax.grid(alpha=0.3); ax.legend(fontsize=6.5, loc="upper left")
+    ax = axs[3][1]; ax.axis("off")
     righe = [f"{k:<18} {v[0]:6.2f}%  [{v[1]:.2f} – {v[2]:.2f}]" for k, v in sorted(ris.items(), key=lambda kv: -kv[1][0])]
     ax.text(0, 1, "Classifica (10.000 partite ciascuno)\n\n" + "\n".join(righe), va="top", family="monospace", fontsize=7.5)
-    fig.suptitle("Massima 2.0 · fase 2 · curve di miglioramento contro Massima (seme 20261117)", fontsize=12)
+    fig.suptitle("Massima 2.0 · fase 2 e 2 bis · curve di miglioramento contro Massima (seme 20261117)", fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(sys.argv[2], dpi=130)
     json.dump({"risultati": {k: dict(punteggio=v[0], ic_basso=v[1], ic_alto=v[2]) for k, v in ris.items()},

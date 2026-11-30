@@ -15,6 +15,11 @@
    "ic_basso": 43.6,
    "ic_alto": 45.4
   },
+  "iter_320000": {
+   "punteggio": 50.8,
+   "ic_basso": 49.91,
+   "ic_alto": 51.68
+  },
   "iter_40000": {
    "punteggio": 49.77,
    "ic_basso": 48.92,
@@ -24,6 +29,11 @@
    "punteggio": 48.54,
    "ic_basso": 47.65,
    "ic_alto": 49.42
+  },
+  "iter_640000": {
+   "punteggio": 51.01,
+   "ic_basso": 50.12,
+   "ic_alto": 51.89
   },
   "iter_80000": {
    "punteggio": 50.69,
@@ -40,6 +50,26 @@
    "ic_basso": 48.89,
    "ic_alto": 50.56
   },
+  "mani_1500": {
+   "punteggio": 50.52,
+   "ic_basso": 49.69,
+   "ic_alto": 51.35
+  },
+  "mani_200": {
+   "punteggio": 49.69,
+   "ic_basso": 48.81,
+   "ic_alto": 50.57
+  },
+  "mani_2000": {
+   "punteggio": 51.07,
+   "ic_basso": 50.23,
+   "ic_alto": 51.91
+  },
+  "mani_2500": {
+   "punteggio": 50.63,
+   "ic_basso": 49.79,
+   "ic_alto": 51.48
+  },
   "mani_300": {
    "punteggio": 50.26,
    "ic_basso": 49.41,
@@ -49,6 +79,31 @@
    "punteggio": 50.87,
    "ic_basso": 50.02,
    "ic_alto": 51.71
+  },
+  "mani_4000": {
+   "punteggio": 50.58,
+   "ic_basso": 49.74,
+   "ic_alto": 51.41
+  },
+  "mani_500": {
+   "punteggio": 50.06,
+   "ic_basso": 49.19,
+   "ic_alto": 50.92
+  },
+  "mani_5000": {
+   "punteggio": 50.21,
+   "ic_basso": 49.36,
+   "ic_alto": 51.06
+  },
+  "mani_700": {
+   "punteggio": 50.64,
+   "ic_basso": 49.8,
+   "ic_alto": 51.49
+  },
+  "mani_7000": {
+   "punteggio": 49.88,
+   "ic_basso": 49.03,
+   "ic_alto": 50.72
   },
   "minimo_0.1": {
    "punteggio": 49.83,
@@ -100,6 +155,31 @@
    "ic_basso": 45.81,
    "ic_alto": 47.65
   },
+  "rete_dim_1024": {
+   "punteggio": 44.95,
+   "ic_basso": 44.04,
+   "ic_alto": 45.86
+  },
+  "rete_dim_128": {
+   "punteggio": 46.89,
+   "ic_basso": 45.97,
+   "ic_alto": 47.81
+  },
+  "rete_dim_2048": {
+   "punteggio": 42.95,
+   "ic_basso": 42.03,
+   "ic_alto": 43.88
+  },
+  "rete_dim_256": {
+   "punteggio": 45.65,
+   "ic_basso": 44.73,
+   "ic_alto": 46.56
+  },
+  "rete_dim_512": {
+   "punteggio": 45.29,
+   "ic_basso": 44.37,
+   "ic_alto": 46.21
+  },
   "rete_grande_49M": {
    "punteggio": 45.57,
    "ic_basso": 44.66,
@@ -128,7 +208,7 @@
  },
  "saturazione": {
   "iterazioni": 160000.0,
-  "mani": 3000.0,
+  "mani": 2000.0,
   "ucb": 0.5,
   "minimo": 0.0
  },

@@ -42,4 +42,26 @@ Solo tre punti superano il range R10000 (+0,38%): 160.000 iterazioni (+1,38%),
 Tempo per mossa misurato sul cloud (1 core): Massima ≈ 0,12 s, 160.000 iterazioni
 ≈ 0,9 s, 3.000 mani ≈ 0,13 s. Tutti sotto il limite di 2 s per mossa.
 
-Non fatta: la curva per dimensione della rete (serve il PC, su indicazione dell'utente).
+## Fase 2 bis — Punti in più (22–30-11-2026)
+
+Su richiesta dell'utente prima della fase 3: più iterazioni (fino a 1.280.000),
+più punti per le mani dedotte e la curva per dimensione della rete.
+Stesse condizioni della fase 2 (10.000 partite contro Massima, seme 20261117).
+Coda: `fase2b_punti_cloud.txt`. Il grafico `fase2_curve.png` ora contiene tutto.
+
+| Parametro | Nuovi valori (% contro Massima) | Lettura |
+|---|---|---|
+| Iterazioni | 320k 50,80 · 640k 51,01 | piatta da 160k (51,38): i tre punti sono dentro gli intervalli l'uno dell'altro |
+| Mani dedotte | 200 49,69 · 500 50,06 · 700 50,64 · 1.500 50,52 · **2.000 51,07** · 2.500 50,63 · 4.000 50,58 · 5.000 50,21 · 7.000 49,88 | picco tra 2.000 e 3.000, poi cala |
+| Dimensione rete (17M partite, allenata sul PC) | 128 **46,89** · 256 45,65 · 512 45,29 · 1.024 44,95 · 2.048 42,95 | più piccola è meglio a parità di partite; nessuna arriva al 50% |
+
+Tempo per mossa (cloud, 1 core, misura su 4 partite): 320k ≈ 1,8 s, 640k ≈ 3,7 s,
+1.280.000 ≈ 7,8 s, 2.480.000 ≈ 15,7 s. Sopra 320k si supera il limite di 2 s.
+
+Il punto a 1.280.000 iterazioni è stato fermato all'1% su decisione dell'utente
+(30-11-2026): la curva è piatta da 160k e servivano circa 4 giorni di cloud.
+Il punto a 2.480.000 era stato tolto dall'utente il 22-11-2026.
+
+Conclusioni per le fasi successive: 160.000 iterazioni (≈ 0,9 s per mossa) e
+2.000–3.000 mani dedotte sono i soli parametri sopra il range; la combinazione
+dei due non è ancora provata. Le reti autoallenate restano sotto Massima.

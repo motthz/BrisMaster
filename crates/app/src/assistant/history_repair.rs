@@ -2,6 +2,32 @@
 use super::*;
 
 impl Assistant {
+    // Solo dopo il segnale di fine: riproduci il registro e verifica che
+    // ogni giocatore abbia una sola scelta fino ai 120 punti finali.
+    pub(super) fn finish_forced_last_trick(&mut self) -> bool {
+        let mut trial = self.pos;
+        if trial.tricks != 19 || trial.deck_len != 0 || trial.played.len() != 38
+            || self.vision.confirm.is_some() || self.vision.lost || self.vision.inconsistent
+            || self.vision.guessed_leader.is_some() || !self.vision.gaps.is_empty()
+            || !self.rec.history_matches(&trial)
+        { return false; }
+        let mut moves = Vec::new();
+        while matches!(trial.step(), Step::MyMove | Step::OppMove) {
+            let allowed = trial.allowed();
+            if allowed.len() != 1 { return false; }
+            let card = allowed.iter().next().unwrap();
+            if trial.enter(card).is_none() { return false; }
+            moves.push(card);
+        }
+        if trial.step() != Step::Over || trial.played != CardSet::FULL
+            || trial.points.iter().map(|&p| u16::from(p)).sum::<u16>() != 120
+        { return false; }
+        for card in moves { self.record_entry(card, true, false, None); }
+        self.vision.last = None;
+        self.vision.status = "Ultima presa ricostruita dalle sole carte rimaste.".into();
+        true
+    }
+
     /// A tallone esaurito la mano fra due prese separa la risposta invisibile
     /// dalla successiva apertura. Verifica entrambe le transizioni prima di registrare.
     pub(super) fn recover_before_new_opening(&mut self, scene: &Scene) {
@@ -171,6 +197,44 @@ mod tests {
     use super::*;
     use briscola_core::game::Game;
     use rand::Rng;
+
+    #[test]
+    fn empty_table_finishes_a_verified_last_trick_without_sightings() {
+        for seed in 0..256 {
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let mut game = Game::new(&mut rng, ME);
+            let mut a = Assistant::default();
+            a.rec.off = true;
+            assert!(a.record_entry(game.trump_card, false, false, None));
+            a.first_entry(ME);
+            for c in game.hands[0].iter() { assert!(a.record_entry(c, false, false, None)); }
+            let mut hidden = Vec::new();
+            while !game.is_over() {
+                let legal = game.legal_moves().to_vec();
+                let c = legal[rng.gen_range(0..legal.len())];
+                let hand = game.hands[0];
+                game.play(c);
+                if a.pos.tricks == 19 && (seed % 2 == 0 || a.pos.table.is_some()) {
+                    hidden.push(c);
+                } else {
+                    assert!(a.record_entry(c, false, false, None));
+                }
+                for draw in game.hands[0].minus(hand).iter() {
+                    if !a.pos.hand.contains(draw) { assert!(a.record_entry(draw, false, false, None)); }
+                }
+            }
+            let start = a.rec.events.len();
+            a.finish_from_screen(&Scene::default());
+            assert_eq!(a.pos.points, game.points);
+            assert_eq!(a.pos.played, CardSet::FULL);
+            assert!(a.rec.history_matches(&a.pos));
+            assert!(a.vision.gaps.is_empty());
+            assert_eq!(a.rec.events.len(), start + hidden.len());
+            for (event, expected) in a.rec.events[start..].iter().zip(hidden) {
+                assert!(matches!(event, Event::Giocata { carta, identificata: false, presa: 20, .. } if carta.id == expected));
+            }
+        }
+    }
 
     #[test]
     fn two_hidden_replies_require_a_unique_assignment() {

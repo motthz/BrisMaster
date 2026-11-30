@@ -1515,12 +1515,7 @@ impl Assistant {
         // in gioco (né in mano né in tavola) per qualche lettura, la partita è finita anche se le
         // ultime giocate non si sono viste. Si chiude da sola, segnando le prese come non viste.
         if self.pos.deck_len == 0 && self.pos.tricks >= 17 && matches!(self.pos.step(), Step::MyMove | Step::OppMove) {
-            let trump = self.pos.trump_card;
-            let live = scene.hand.iter().chain(&scene.opp_slot).chain(&scene.my_slot).any(|v| {
-                v.best(CardSet::FULL).is_some_and(|(c, _)| {
-                    !self.pos.played.contains(c) && (Some(c) != trump || self.pos.hand.contains(c))
-                })
-            });
+            let live = self.has_live_card(scene);
             self.vision.ended = if live { 0 } else { self.vision.ended + tick };
             if self.vision.ended >= 5 {
                 self.vision.ended = 0;
@@ -3216,6 +3211,16 @@ impl Assistant {
         self.vision.sightings.forget(step, card);
     }
 
+    fn has_live_card(&self, scene: &Scene) -> bool {
+        scene.hand.iter().chain(&scene.opp_slot).chain(&scene.my_slot).any(|view| {
+            view.best(CardSet::FULL).is_some_and(|(card, _)| {
+                !self.pos.played.contains(card)
+                    && (Some(card) != self.pos.trump_card || self.pos.hand.contains(card)
+                        || self.pos.table == Some(card) || self.pos.trump_card_owner == Some(OPP))
+            })
+        })
+    }
+
     /// Il tavolo ormai vuoto dà un punto di arrivo. Prima di chiudere con
     /// lo storico incompleto, prova a recuperare le giocate già avvistate.
     fn finish_from_screen(&mut self, scene: &Scene) {
@@ -3230,6 +3235,9 @@ impl Assistant {
                 return;
             }
         }
+        if scene.hand.is_empty() && scene.my_slot.is_none() && scene.opp_slot.is_none()
+            && self.finish_forced_last_trick()
+        { return; }
         self.finish_unseen();
     }
 
@@ -6239,6 +6247,18 @@ mod tests {
         assert_eq!(a.played_coverage(), (40, 1));
         a.reset();
         assert_eq!(a.played_coverage(), (0, 0));
+    }
+
+    #[test]
+    fn opponents_face_up_trump_keeps_the_table_live_until_collected() {
+        let mut a = manual_turn();
+        let card = a.pos.trump_card.unwrap();
+        a.pos.deck_len = 0;
+        a.pos.trump_card_owner = Some(OPP);
+        let scene = Scene { opp_slot: Some(seen(card, 4.0)), ..Default::default() };
+        assert!(a.has_live_card(&scene));
+        a.pos.played.insert(card);
+        assert!(!a.has_live_card(&scene));
     }
 
     #[test]

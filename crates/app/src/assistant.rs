@@ -2125,6 +2125,7 @@ impl Assistant {
         if seen.iter().any(|&c| b.pos.played.contains(c)) || missing > b.pos.to_draw as usize {
             return false;
         }
+        if !b.rec.preserve_play_evidence(&self.rec) { return false; }
         let events = std::mem::take(&mut b.rec.events);
         self.pos = b.pos;
         self.history = b.history;
@@ -5282,6 +5283,44 @@ mod tests {
         assert_eq!(json["punti_correnti"], serde_json::json!(a.pos.points));
         a.undo();
         assert!(a.rec.history_matches(&a.pos));
+    }
+
+    #[test]
+    fn history_reports_the_first_inconsistent_snapshot() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        assert!(a.enter(11));
+        assert!(a.enter(12));
+        let card = a.pos.allowed().iter().next().unwrap();
+        assert!(a.enter(card));
+        // Se apriva lui, aggiunge la risposta del giocatore.
+        if a.pos.step() == Step::MyMove && a.pos.table.is_some() {
+            assert!(a.enter(a.pos.hand.iter().next().unwrap()));
+        }
+        let index = a.rec.events.iter().rposition(|e| matches!(e,
+            Event::Giocata { presa: 2, prima: Some(_), .. })).unwrap();
+        let Event::Giocata { prima: Some(prima), .. } = &mut a.rec.events[index] else { unreachable!() };
+        let points = prima.punti;
+        prima.punti[0] += 1;
+        let saved: serde_json::Value = serde_json::from_str(&a.rec.to_json(&a.pos)).unwrap();
+        assert_eq!(saved["storico_ricostruibile"], false);
+        assert_eq!(saved["verifica_storico"]["eventi_coerenti"], index);
+        assert_eq!(saved["verifica_storico"]["prese_coerenti"], 1);
+        assert_eq!(saved["verifica_storico"]["punti_dalle_prese_coerenti"], serde_json::json!(points));
+    }
+
+    #[test]
+    fn rebuild_preserves_visual_evidence_in_its_original_trick() {
+        let mut original = manual_turn();
+        let mut candidate = manual_turn();
+        assert!(original.record_entry(10, false, true, Some((seen(10, 4.0).img, crate::vision::WHOLE))));
+        assert!(candidate.record_entry(10, false, false, None));
+        assert!(candidate.rec.preserve_play_evidence(&original.rec));
+        assert!(matches!(candidate.rec.events.last(), Some(Event::Giocata {
+            identificata: true, ritaglio: Some(_), .. })));
+        let Event::Giocata { presa, .. } = candidate.rec.events.last_mut().unwrap() else { unreachable!() };
+        *presa += 1;
+        assert!(!candidate.rec.preserve_play_evidence(&original.rec));
     }
 
     #[test]

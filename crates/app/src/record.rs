@@ -148,11 +148,30 @@ pub struct Outcome {
 }
 
 #[derive(Serialize)]
+struct VerificaStorico {
+    eventi_coerenti: usize,
+    prese_coerenti: u8,
+    punti_dalle_prese_coerenti: [u8; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errore: Option<&'static str>,
+}
+
+impl Seen {
+    fn matches(&self, p: &Position) -> bool {
+        self.mano.iter().map(|c| c.id).eq(p.hand.iter())
+            && self.tavolo.as_ref().map(|c| c.id) == p.table
+            && self.punti == p.points && self.mazzo == p.deck_len
+            && self.carte_avversario == p.opp_hand_len
+    }
+}
+
+#[derive(Serialize)]
 struct File<'a> {
     versione_app: &'a str,
     inizio: &'a str,
     finita: bool,
     storico_ricostruibile: bool,
+    verifica_storico: VerificaStorico,
     punti_correnti: [u8; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     risultato: Option<Outcome>,
@@ -189,35 +208,73 @@ impl Recorder {
     /// Verifica l'ordine, i ruoli e le regole dal primo evento. Un salto
     /// della posizione non deve apparire come un risultato certo nel file.
     pub(crate) fn history_matches(&self, expected: &Position) -> bool {
+        self.verify_history(expected).errore.is_none()
+    }
+
+    fn verify_history(&self, expected: &Position) -> VerificaStorico {
         let mut pos = Position::default();
-        for event in &self.events {
+        let report = |pos: &Position, eventi_coerenti, errore| VerificaStorico {
+            eventi_coerenti, prese_coerenti: pos.tricks, punti_dalle_prese_coerenti: pos.points, errore,
+        };
+        for (i, event) in self.events.iter().enumerate() {
+            let invalid = |reason| report(&pos, i, Some(reason));
             let card = match event {
                 Event::Briscola { carta } if pos.step() == Step::Trump => carta.id,
                 Event::PrimoDiMano { chi } if pos.step() == Step::First => {
                     let player = match *chi {
                         "io" => ME,
                         "avversario" => OPP,
-                        _ => return false,
+                        _ => return invalid("primo di mano sconosciuto"),
                     };
                     pos.set_first(player);
                     continue;
                 }
                 Event::Pescata { carta } if matches!(pos.step(), Step::Draw(_)) => carta.id,
-                Event::Giocata { presa, chi, carta, .. }
-                    if matches!(pos.step(), Step::MyMove | Step::OppMove)
-                        && *presa == pos.tricks + 1 && *chi == who(pos.to_move()) => carta.id,
-                _ => return false,
+                Event::Giocata { presa, chi, carta, prima, .. }
+                    if matches!(pos.step(), Step::MyMove | Step::OppMove) => {
+                    if *presa != pos.tricks + 1 { return invalid("numero di presa incoerente"); }
+                    if *chi != who(pos.to_move()) { return invalid("giocatore fuori turno"); }
+                    if prima.as_ref().is_some_and(|s| !s.matches(&pos)) {
+                        return invalid("stato prima della giocata incoerente");
+                    }
+                    carta.id
+                }
+                _ => return invalid("evento fuori fase"),
             };
             if card >= cards::NUM_CARDS as Card || pos.enter(card).is_none() {
+                return report(&pos, i, Some("carta incompatibile"));
+            }
+        }
+        let error = (&pos != expected).then_some("posizione corrente diversa dal registro");
+        report(&pos, self.events.len(), error)
+    }
+
+    /// La ricostruzione usa un registro provvisorio. Le prove visive già
+    /// confermate vincolano presa e autore. Conserva i consigli davvero mostrati.
+    pub(crate) fn preserve_play_evidence(&mut self, previous: &Recorder) -> bool {
+        for old in &previous.events {
+            let Event::Giocata { presa, chi, carta, identificata, ritaglio, consiglio, seguito_consiglio, .. } = old else { continue };
+            let entry = self.events.iter_mut().find(|e| matches!(e, Event::Giocata {
+                presa: t, chi: p, carta: c, ..
+            } if t == presa && p == chi && c.id == carta.id));
+            if let Some(Event::Giocata {
+                identificata: confirmed, ritaglio: image, consiglio: advice, seguito_consiglio: followed, ..
+            }) = entry {
+                *confirmed |= *identificata;
+                if ritaglio.is_some() { *image = ritaglio.clone(); }
+                *advice = consiglio.clone();
+                *followed = *seguito_consiglio;
+            } else if *identificata && ritaglio.is_some() {
                 return false;
             }
         }
-        &pos == expected
+        true
     }
 
     fn file_view(&self, pos: &Position) -> File<'_> {
         let finita = pos.step() == Step::Over;
-        let storico_ricostruibile = self.history_matches(pos);
+        let verifica_storico = self.verify_history(pos);
+        let storico_ricostruibile = verifica_storico.errore.is_none();
         let risultato = (finita && storico_ricostruibile).then(|| {
             let mine = pos.points[ME as usize];
             Outcome {
@@ -235,6 +292,7 @@ impl Recorder {
             inizio: self.file.as_ref().map_or("", |(s, _)| s),
             finita,
             storico_ricostruibile,
+            verifica_storico,
             punti_correnti: pos.points,
             risultato,
             eventi: &self.events,

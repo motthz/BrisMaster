@@ -595,6 +595,16 @@ impl Assistant {
         self.correct_event(|e| matches!(e, Event::Pescata { carta } if carta.id == wrong), right)
     }
 
+    /// Una pescata automatica ancora in mano può essere corretta alla fonte.
+    fn repair_screen_draw(&mut self, wrong: Card, right: Card) -> bool {
+        if self.vision.user_moves.iter().any(|&(_, step, card)| matches!(step, Step::Draw(_)) && card == wrong) {
+            return false;
+        }
+        if !self.correct_draw(wrong, right) { return false; }
+        self.vision.sightings.forget_hand(wrong);
+        true
+    }
+
     /// Come `correct_draw`, per il primo evento della cronologia che soddisfa `is`.
     fn correct_event(&mut self, is: impl Fn(&Event) -> bool, right: Card) -> bool {
         // I salti e le sostituzioni dirette della mano salvano una posizione
@@ -650,6 +660,15 @@ impl Assistant {
                         && self.record_entry(if k == 0 { right } else { card }, auto, identified, crop);
                 }
                 Act::First(p) => self.first_entry(p),
+            }
+            if ok {
+                if let (Event::Giocata { consiglio: original, .. },
+                        Some(Event::Giocata { consiglio, seguito_consiglio, carta, .. })) =
+                        (&saved.3[e + k], self.rec.events.last_mut()) {
+                    *consiglio = original.clone();
+                    *seguito_consiglio = original.as_ref().and_then(|a| a.valutazioni.first())
+                        .map(|best| best.carta.id == carta.id);
+                }
             }
             if !ok {
                 break;
@@ -1214,6 +1233,7 @@ impl Assistant {
                 );
                 self.vision.now_ms = Some(clock_ms(&mut self.vision));
                 let generation = self.generation;
+                if self.vision.frame_id != frame_id { self.recover_before_new_opening(&scene); }
                 self.sync(&scene);
                 if generation == self.generation && !self.vision.lost && !self.vision.gap && self.vision.gaps.is_empty() && !self.vision.inconsistent
                     && self.vision.frame_id != frame_id {
@@ -1651,6 +1671,7 @@ impl Assistant {
             return false;
         }
         let (wrong, right) = (*wrong, *right);
+        if self.repair_screen_draw(wrong, right) { return true; }
         let mut q = p;
         q.hand.remove(wrong);
         q.hand.insert(right);
@@ -2104,6 +2125,7 @@ impl Assistant {
         if seen.iter().any(|&c| b.pos.played.contains(c)) || missing > b.pos.to_draw as usize {
             return false;
         }
+        if !b.rec.preserve_play_evidence(&self.rec) { return false; }
         let events = std::mem::take(&mut b.rec.events);
         self.pos = b.pos;
         self.history = b.history;
@@ -2355,12 +2377,23 @@ impl Assistant {
         // Dopo più buchi si può vedere bene la faccia senza sapere con certezza
         // il numero della presa. In quel caso resta solo nella posizione corrente.
         let intact = self.vision.gaps.is_empty() && pos.played.len() == 2 * u32::from(pos.tricks);
-        let new_opening = endgame_reply && mine_on_table && identified && !weak && self.vision.gap
-            && pos.table.is_some_and(|lead| self.vision.sightings.table[lead as usize].last < self.vision.sightings.last_empty_table)
-            && self.vision.sightings.my_side[t as usize].first > self.vision.sightings.last_empty_table;
-        let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening)
+        let opening_sight = if mine_on_table { &self.vision.sightings.my_side } else { &self.vision.sightings.their_side };
+        let empty_frame = self.vision.sightings.last_empty_table;
+        let new_opening = endgame_reply && identified && !weak && self.vision.gap
+            && pos.table.is_some_and(|lead| {
+                let old = &self.vision.sightings.table[lead as usize];
+                old.count > 0 && old.last < empty_frame
+            })
+            && opening_sight[t as usize].first > empty_frame
+            && (mine_on_table || (missing.is_empty() && new.is_empty() && hand.len() == pos.hand.len() as usize));
+        // Una pescata completa dopo la nostra apertura fissa la presa successiva
+        // anche quando resta ignota la risposta avversaria di una presa precedente.
+        let one_draw = led && pos.deck_len > 2 && pos.hand.len() == 2 && hand.len() == 3
+            && missing.is_empty() && new.len() == 1 && !mine_on_table && !weak && identified
+            && self.vision.gap && !hand.contains(&t) && scene.my_slot.is_none();
+        let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening || one_draw)
             && evidence.is_some() && before_lead.allowed().contains(t) && !before_lead.played.contains(t);
-        if record_lead && led && pos.deck_len == 0 && !weak {
+        if record_lead && led && pos.deck_len == 0 && !weak && (!unchanged_hand || new_opening) {
             // A mazzo finito l'apertura successiva rivela chi ha preso. Prova
             // ogni risposta legale e accetta soltanto una soluzione unica.
             let mut replies = pos.allowed().iter().filter(|&reply| {
@@ -2380,7 +2413,7 @@ impl Assistant {
         }
         if unchanged_hand && !(new_opening && record_lead && pos.allowed().iter().any(|reply| {
             let mut trial = pos;
-            trial.enter(reply).flatten().is_some() && trial.leader == ME && trial.enter(t).is_some()
+            trial.enter(reply).flatten().is_some() && trial.leader == p.leader && trial.enter(t).is_some()
                 && trial.hand == p.hand
         })) { return false; }
         self.vision.gaps.push(self.history.len());
@@ -2441,6 +2474,12 @@ impl Assistant {
             return false;
         }
         self.vision.swap.2 = 0;
+        if let ([wrong], [right]) = (absent.as_slice(), put.as_slice()) {
+            if self.repair_screen_draw(*wrong, *right) {
+                self.vision.status = format!("Pescata corretta: {} al posto di {}", cards::name(*right), cards::name(*wrong));
+                return true;
+            }
+        }
         let mut p = pos;
         for &c in &absent {
             p.hand.remove(c);
@@ -5253,6 +5292,44 @@ mod tests {
     }
 
     #[test]
+    fn history_reports_the_first_inconsistent_snapshot() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        assert!(a.enter(11));
+        assert!(a.enter(12));
+        let card = a.pos.allowed().iter().next().unwrap();
+        assert!(a.enter(card));
+        // Se apriva lui, aggiunge la risposta del giocatore.
+        if a.pos.step() == Step::MyMove && a.pos.table.is_some() {
+            assert!(a.enter(a.pos.hand.iter().next().unwrap()));
+        }
+        let index = a.rec.events.iter().rposition(|e| matches!(e,
+            Event::Giocata { presa: 2, prima: Some(_), .. })).unwrap();
+        let Event::Giocata { prima: Some(prima), .. } = &mut a.rec.events[index] else { unreachable!() };
+        let points = prima.punti;
+        prima.punti[0] += 1;
+        let saved: serde_json::Value = serde_json::from_str(&a.rec.to_json(&a.pos)).unwrap();
+        assert_eq!(saved["storico_ricostruibile"], false);
+        assert_eq!(saved["verifica_storico"]["eventi_coerenti"], index);
+        assert_eq!(saved["verifica_storico"]["prese_coerenti"], 1);
+        assert_eq!(saved["verifica_storico"]["punti_dalle_prese_coerenti"], serde_json::json!(points));
+    }
+
+    #[test]
+    fn rebuild_preserves_visual_evidence_in_its_original_trick() {
+        let mut original = manual_turn();
+        let mut candidate = manual_turn();
+        assert!(original.record_entry(10, false, true, Some((seen(10, 4.0).img, crate::vision::WHOLE))));
+        assert!(candidate.record_entry(10, false, false, None));
+        assert!(candidate.rec.preserve_play_evidence(&original.rec));
+        assert!(matches!(candidate.rec.events.last(), Some(Event::Giocata {
+            identificata: true, ritaglio: Some(_), .. })));
+        let Event::Giocata { presa, .. } = candidate.rec.events.last_mut().unwrap() else { unreachable!() };
+        *presa += 1;
+        assert!(!candidate.rec.preserve_play_evidence(&original.rec));
+    }
+
+    #[test]
     fn history_replay_rejects_a_wrong_player_or_trick_number() {
         let mut a = manual_turn();
         assert!(a.enter(10));
@@ -6272,18 +6349,16 @@ mod tests {
         a.pos.played = (0..40).filter(|c| ![0, 10, 11, 12, 20, 30].contains(c)).collect();
         assert!(a.enter(10));
         a.vision.gap = true;
-        a.vision.sightings.full_hands = vec![(1, vec![20, 30]), (2, vec![20, 30])];
-        a.vision.sightings.frame = 2;
         let scene = Scene { hand: [20, 30].map(|c| seen(c, 8.0)).to_vec(),
             opp_slot: Some(seen(11, 8.0)), ..Default::default() };
-        // Due briscole possibili possono entrambe battere l'Asso di Coppe.
-        a.pos.played.remove(2);
-        a.pos.played.insert(12);
-        assert!(!a.resync(&scene));
-        assert_eq!(a.pos.table, Some(10));
-        assert_eq!(a.pos.tricks, 17);
-        a.pos.played.insert(2);
-        a.pos.played.remove(12);
+        let mut before = scene.clone();
+        before.opp_slot = None;
+        before.my_slot = Some(seen(10, 8.0));
+        a.vision.sightings.update(&before);
+        before.my_slot = None;
+        a.vision.sightings.update(&before);
+        a.vision.sightings.update(&scene);
+        a.vision.sightings.update(&scene);
         assert!(a.resync(&scene));
         assert_eq!(a.pos.table, Some(11));
         assert_eq!(a.pos.tricks, 18);
@@ -6389,6 +6464,48 @@ mod tests {
         assert!(sights.on_table(12));
         assert_eq!(sights.opp_sight(12).count, 0);
         assert!(!sights.replayable_opp(12));
+    }
+
+    #[test]
+    fn opponent_opening_after_capture_gap_keeps_its_trick_number() {
+        for (extra, clear, unique) in [(34, true, true), (15, true, false), (34, false, false)] {
+            let mut a = manual_turn();
+            let remaining: CardSet = [11, 12, 14, 22, 30, extra].into_iter().collect();
+            a.pos = Position {
+                trump_card: Some(0),
+                trump_card_owner: Some(ME),
+                hand: [22, 30].into_iter().collect(),
+                played: CardSet::FULL.minus(remaining),
+                table: Some(11),
+                deck_len: 0,
+                opp_hand_len: 3,
+                tricks: 17,
+                to_draw: 0,
+                ..a.pos
+            };
+            a.vision.gap = true;
+            let hand = vec![seen(22, 8.0), seen(30, 8.0)];
+            let lead = Scene { hand: hand.clone(), my_slot: Some(seen(11, 8.0)), ..Default::default() };
+            a.vision.sightings.update(&lead);
+            if clear {
+                a.vision.sightings.update(&Scene { hand: hand.clone(), ..Default::default() });
+            }
+            let opening = Scene { hand, opp_slot: Some(seen(14, 8.0)), ..Default::default() };
+            a.vision.sightings.update(&opening);
+            a.vision.sightings.update(&opening);
+            assert_eq!(a.resync(&opening), clear);
+            if clear {
+                assert!(matches!(a.rec.events.last(), Some(Event::Giocata {
+                    presa: 19, chi: "avversario", carta, ..
+                }) if carta.id == 14));
+                assert_eq!(a.pos.played.contains(12), unique);
+                assert_eq!(a.vision.gaps.is_empty(), unique);
+                assert_eq!(a.pos.points[OPP as usize], if unique { 10 } else { 0 });
+            } else {
+                assert_eq!(a.pos.tricks, 17);
+                assert_eq!(a.pos.table, Some(11));
+            }
+        }
     }
 
     #[test]
@@ -6638,6 +6755,91 @@ mod tests {
         a.undo();
         assert_eq!(a.pos.tricks, 0);
         assert_eq!(a.pos.table, Some(11));
+    }
+
+    #[test]
+    fn fresh_deals_recover_wrong_draw_and_finish_with_exact_history() {
+        for seed in 0..128 {
+            let mut rng = SmallRng::seed_from_u64(0xb715_0000 + seed);
+            let first = (seed % 2) as u8;
+            let mut game = Game::new(&mut rng, first);
+            let mut a = Assistant::default();
+            a.rec.off = true;
+            a.vision.auto = true;
+            assert!(a.enter(game.trump_card));
+            a.set_first(first);
+            for card in game.hands[0].iter() { assert!(a.enter(card)); }
+            let mut plays = Vec::new();
+            let mut draws = 0;
+            let target = 1 + seed % 15;
+            while !game.is_over() {
+                let choices = game.legal_moves().to_vec();
+                let card = choices[rng.gen_range(0..choices.len())];
+                plays.push((game.to_move(), card));
+                let before = game.hands[0];
+                game.play(card);
+                if !a.pos.played.contains(card) && a.pos.table != Some(card) { assert!(a.enter(card)); }
+                for drawn in game.hands[0].minus(before).iter() {
+                    draws += 1;
+                    if draws == target {
+                        let wrong = a.pos.allowed().iter().find(|&c| c != drawn && c != game.trump_card).unwrap();
+                        assert!(a.enter(wrong));
+                        let scene = Scene {
+                            hand: game.hands[0].iter().map(|c| seen(c, 4.0)).collect(), ..Default::default()
+                        };
+                        for expected in [false, false, true] {
+                            assert_eq!(a.swap_misread(&scene), expected, "seed={seed}, draw={draws}");
+                        }
+                        assert_eq!(a.pos.hand, game.hands[0]);
+                        assert!(a.rec.history_matches(&a.pos), "seed={seed}, draw={draws}");
+                    } else if !a.pos.hand.contains(drawn) { assert!(a.enter(drawn)); }
+                }
+                // L'assistente anticipa le giocate obbligate nel finale.
+                if a.pos.played == game.played && a.pos.table == game.table {
+                    assert_eq!(a.pos.hand, game.hands[0]);
+                    assert_eq!(a.pos.points, game.points);
+                    if !game.is_over() { assert_eq!(a.pos.to_move(), game.to_move()); }
+                }
+            }
+            assert!(draws >= target);
+            assert_eq!(a.pos.points, game.points);
+            assert!(a.rec.history_matches(&a.pos));
+            let logged: Vec<_> = a.rec.events.iter().filter_map(|e| match e {
+                Event::Giocata { chi, carta, .. } => Some((*chi, carta.id)), _ => None
+            }).collect();
+            assert_eq!(logged, plays.into_iter().map(|(p,c)| (record::who(p), c)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn screen_correction_keeps_draw_history_replayable() {
+        for already_playing in [false, true] {
+            let mut a = Assistant::default();
+            a.rec.off = true;
+            a.vision.auto = true;
+            assert!(a.enter(0));
+            a.set_first(ME);
+            for c in [10, 20, 30] { assert!(a.enter(c)); }
+            let length = a.history.len();
+            if already_playing {
+                let scene = Scene {
+                    hand: [20, 30].map(|c| seen(c, 4.0)).to_vec(),
+                    my_slot: Some(seen(12, 4.0)), ..Default::default()
+                };
+                assert!(a.played_misread(&scene));
+            } else {
+                let scene = Scene {
+                    hand: [12, 20, 30].map(|c| seen(c, 4.0)).to_vec(), ..Default::default()
+                };
+                for expected in [false, false, true] { assert_eq!(a.swap_misread(&scene), expected); }
+            }
+            assert_eq!(a.history.len(), length);
+            assert_eq!(a.pos.hand.to_vec(), [12, 20, 30]);
+            assert!(a.rec.history_matches(&a.pos));
+            assert!(a.enter(12));
+            assert!(a.enter(11));
+            assert!(a.rec.history_matches(&a.pos));
+        }
     }
 
     #[test]

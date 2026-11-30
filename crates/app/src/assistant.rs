@@ -595,6 +595,16 @@ impl Assistant {
         self.correct_event(|e| matches!(e, Event::Pescata { carta } if carta.id == wrong), right)
     }
 
+    /// Una pescata automatica ancora in mano può essere corretta alla fonte.
+    fn repair_screen_draw(&mut self, wrong: Card, right: Card) -> bool {
+        if self.vision.user_moves.iter().any(|&(_, step, card)| matches!(step, Step::Draw(_)) && card == wrong) {
+            return false;
+        }
+        if !self.correct_draw(wrong, right) { return false; }
+        self.vision.sightings.forget_hand(wrong);
+        true
+    }
+
     /// Come `correct_draw`, per il primo evento della cronologia che soddisfa `is`.
     fn correct_event(&mut self, is: impl Fn(&Event) -> bool, right: Card) -> bool {
         // I salti e le sostituzioni dirette della mano salvano una posizione
@@ -650,6 +660,15 @@ impl Assistant {
                         && self.record_entry(if k == 0 { right } else { card }, auto, identified, crop);
                 }
                 Act::First(p) => self.first_entry(p),
+            }
+            if ok {
+                if let (Event::Giocata { consiglio: original, .. },
+                        Some(Event::Giocata { consiglio, seguito_consiglio, carta, .. })) =
+                        (&saved.3[e + k], self.rec.events.last_mut()) {
+                    *consiglio = original.clone();
+                    *seguito_consiglio = original.as_ref().and_then(|a| a.valutazioni.first())
+                        .map(|best| best.carta.id == carta.id);
+                }
             }
             if !ok {
                 break;
@@ -1651,6 +1670,7 @@ impl Assistant {
             return false;
         }
         let (wrong, right) = (*wrong, *right);
+        if self.repair_screen_draw(wrong, right) { return true; }
         let mut q = p;
         q.hand.remove(wrong);
         q.hand.insert(right);
@@ -2441,6 +2461,12 @@ impl Assistant {
             return false;
         }
         self.vision.swap.2 = 0;
+        if let ([wrong], [right]) = (absent.as_slice(), put.as_slice()) {
+            if self.repair_screen_draw(*wrong, *right) {
+                self.vision.status = format!("Pescata corretta: {} al posto di {}", cards::name(*right), cards::name(*wrong));
+                return true;
+            }
+        }
         let mut p = pos;
         for &c in &absent {
             p.hand.remove(c);
@@ -6638,6 +6664,91 @@ mod tests {
         a.undo();
         assert_eq!(a.pos.tricks, 0);
         assert_eq!(a.pos.table, Some(11));
+    }
+
+    #[test]
+    fn fresh_deals_recover_wrong_draw_and_finish_with_exact_history() {
+        for seed in 0..128 {
+            let mut rng = SmallRng::seed_from_u64(0xb715_0000 + seed);
+            let first = (seed % 2) as u8;
+            let mut game = Game::new(&mut rng, first);
+            let mut a = Assistant::default();
+            a.rec.off = true;
+            a.vision.auto = true;
+            assert!(a.enter(game.trump_card));
+            a.set_first(first);
+            for card in game.hands[0].iter() { assert!(a.enter(card)); }
+            let mut plays = Vec::new();
+            let mut draws = 0;
+            let target = 1 + seed % 15;
+            while !game.is_over() {
+                let choices = game.legal_moves().to_vec();
+                let card = choices[rng.gen_range(0..choices.len())];
+                plays.push((game.to_move(), card));
+                let before = game.hands[0];
+                game.play(card);
+                if !a.pos.played.contains(card) && a.pos.table != Some(card) { assert!(a.enter(card)); }
+                for drawn in game.hands[0].minus(before).iter() {
+                    draws += 1;
+                    if draws == target {
+                        let wrong = a.pos.allowed().iter().find(|&c| c != drawn && c != game.trump_card).unwrap();
+                        assert!(a.enter(wrong));
+                        let scene = Scene {
+                            hand: game.hands[0].iter().map(|c| seen(c, 4.0)).collect(), ..Default::default()
+                        };
+                        for expected in [false, false, true] {
+                            assert_eq!(a.swap_misread(&scene), expected, "seed={seed}, draw={draws}");
+                        }
+                        assert_eq!(a.pos.hand, game.hands[0]);
+                        assert!(a.rec.history_matches(&a.pos), "seed={seed}, draw={draws}");
+                    } else if !a.pos.hand.contains(drawn) { assert!(a.enter(drawn)); }
+                }
+                // L'assistente anticipa le giocate obbligate nel finale.
+                if a.pos.played == game.played && a.pos.table == game.table {
+                    assert_eq!(a.pos.hand, game.hands[0]);
+                    assert_eq!(a.pos.points, game.points);
+                    if !game.is_over() { assert_eq!(a.pos.to_move(), game.to_move()); }
+                }
+            }
+            assert!(draws >= target);
+            assert_eq!(a.pos.points, game.points);
+            assert!(a.rec.history_matches(&a.pos));
+            let logged: Vec<_> = a.rec.events.iter().filter_map(|e| match e {
+                Event::Giocata { chi, carta, .. } => Some((*chi, carta.id)), _ => None
+            }).collect();
+            assert_eq!(logged, plays.into_iter().map(|(p,c)| (record::who(p), c)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn screen_correction_keeps_draw_history_replayable() {
+        for already_playing in [false, true] {
+            let mut a = Assistant::default();
+            a.rec.off = true;
+            a.vision.auto = true;
+            assert!(a.enter(0));
+            a.set_first(ME);
+            for c in [10, 20, 30] { assert!(a.enter(c)); }
+            let length = a.history.len();
+            if already_playing {
+                let scene = Scene {
+                    hand: [20, 30].map(|c| seen(c, 4.0)).to_vec(),
+                    my_slot: Some(seen(12, 4.0)), ..Default::default()
+                };
+                assert!(a.played_misread(&scene));
+            } else {
+                let scene = Scene {
+                    hand: [12, 20, 30].map(|c| seen(c, 4.0)).to_vec(), ..Default::default()
+                };
+                for expected in [false, false, true] { assert_eq!(a.swap_misread(&scene), expected); }
+            }
+            assert_eq!(a.history.len(), length);
+            assert_eq!(a.pos.hand.to_vec(), [12, 20, 30]);
+            assert!(a.rec.history_matches(&a.pos));
+            assert!(a.enter(12));
+            assert!(a.enter(11));
+            assert!(a.rec.history_matches(&a.pos));
+        }
     }
 
     #[test]

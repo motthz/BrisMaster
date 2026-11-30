@@ -1233,6 +1233,7 @@ impl Assistant {
                 );
                 self.vision.now_ms = Some(clock_ms(&mut self.vision));
                 let generation = self.generation;
+                if self.vision.frame_id != frame_id { self.recover_before_new_opening(&scene); }
                 self.sync(&scene);
                 if generation == self.generation && !self.vision.lost && !self.vision.gap && self.vision.gaps.is_empty() && !self.vision.inconsistent
                     && self.vision.frame_id != frame_id {
@@ -2378,7 +2379,12 @@ impl Assistant {
         let new_opening = endgame_reply && mine_on_table && identified && !weak && self.vision.gap
             && pos.table.is_some_and(|lead| self.vision.sightings.table[lead as usize].last < self.vision.sightings.last_empty_table)
             && self.vision.sightings.my_side[t as usize].first > self.vision.sightings.last_empty_table;
-        let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening)
+        // Una pescata completa dopo la nostra apertura fissa la presa successiva
+        // anche quando resta ignota la risposta avversaria di una presa precedente.
+        let one_draw = led && pos.deck_len > 2 && pos.hand.len() == 2 && hand.len() == 3
+            && missing.is_empty() && new.len() == 1 && !mine_on_table && !weak && identified
+            && self.vision.gap && !hand.contains(&t) && scene.my_slot.is_none();
+        let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening || one_draw)
             && evidence.is_some() && before_lead.allowed().contains(t) && !before_lead.played.contains(t);
         if record_lead && led && pos.deck_len == 0 && !weak {
             // A mazzo finito l'apertura successiva rivela chi ha preso. Prova

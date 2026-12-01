@@ -458,6 +458,11 @@ much it is worth:
 | `SENZA_TAVOLO_VUOTO` | a card already on the table when a trick closed, never seen again after the table was empty, is not a new opponent play |
 | `SENZA_LETTURE_IN_CONTRASTO` | when the same card was read at the same time also as another card with some confidence, the app asks instead of choosing |
 | `SENZA_MANO_CONFERMA` | my play seen on the table with low confidence counts if my hand got shorter by exactly that card |
+| `SENZA_BUCO_IN_MANO` | a hand card missing between two read hand cards, where one card fits, is read there without asking for the white frame |
+| `SENZA_COLONNA_CORTA`, `SENZA_PILA_SENZA_CORNICE` | two table cards one above the other that barely touch are split; the card at one end is read even without a white frame |
+| `SENZA_ALLINEA_SIMILI`, `SENZA_SEMI_CONTATI` | a pip card that also looks like another of the same suit (7 and 5, 5 and 4...) is aligned to each candidate before choosing; with almost equal candidates the counted pips decide |
+| `SENZA_CARTA_STORTA` | a tilted card inside an upright rectangle (in flight), rejected only for its frame, is read again turned |
+| `SENZA_CARTE_IN_VOLO` | an opponent card seen only while moving is kept for the trick in progress and used if the trick closes; with the deck finished the trick is closed when my lead leaves the table |
 
 Other variables:
 
@@ -465,6 +470,8 @@ Other variables:
 - `ADOPT`: the last-resort delay, in ticks.
 - `INGRANDISCI_SOTTO` and `INGRANDISCI_A`: below what card length (px) the screenshot is enlarged, and to what length.
 - `ZOOM=f` (benchmarks `partite_registrate` and `prima_lettura`): the recorded screenshots as the site would give them zoomed by `f`; `INGRANDISCI=f` enlarges them again by `f` before reading.
+- Benchmark `carte_simili`: every card of the app's decks on the table (both sides) and in hand, on eight tables (small, tiny, low resolution, blurred, borderless, tilted, wood); counts confident misreads and swapped pairs. `STILE=n`, `ASPETTO=name` restrict it, `SALVA=dir` saves the screens.
+- `BRIS_RISPOSTA_BREVE=1` (game benchmarks): the opponent's answer is seen in one screen only, then the trick disappears; `=volo` shows it only while still flying to the table (smaller, turned, near the opponent's hand).
 - Benchmark `siti_possibili`: plays games with the app's decks (or with `MAZZI=dir` and `SITI_MAZZI=name,...`, decks that are not in the app) on twelve site looks (`base`, `alone`, `ombre`, `dorsi-blu`, `tavolo-chiaro`, `tavolo-scuro`, `arrotondate`, `senza-bordo`, `mano-scurita`, `legno-piccole`, `app-mobile`, `tutto`). `SITO=name` runs one look, `SITI_SEMI=n` the number of games for each. Test decks from outside the app stay local: they are never committed or shipped.
 - `WARP_MEDIA`, `WARP_CUBICA`, `WARP_NITIDA=amount`: straightening the card with several samples per pixel, bicubic, or sharpened. Measured in 0.6.19 and kept switched off: no gain.
 - Experiments kept switched off (results in `docs/SPERIMENTAZIONE-RICONOSCIMENTO.md`):

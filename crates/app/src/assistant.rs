@@ -1692,6 +1692,13 @@ impl Assistant {
         if entry.0.step() != Step::OppMove || self.history[len + 1..].iter().any(|e| !e.3) {
             return false;
         }
+        let (before, tricks, event, _) = *entry;
+        if self.vision.user_moves.contains(&(before.tricks, Step::OppMove, x))
+            || self.vision.gaps.iter().any(|&gap| gap >= len)
+            || !matches!(self.rec.events.get(event), Some(Event::Giocata { carta, .. }) if carta.id == x)
+        {
+            return false;
+        }
         let allowed = entry.0.allowed();
         let s = &self.vision.sightings;
         let seen = |c: Card| scene.hand.iter().chain(&scene.opp_slot).chain(&scene.my_slot)
@@ -1711,28 +1718,55 @@ impl Assistant {
             return false;
         }
         let (tx, f) = (s.table[x as usize], s.frame);
-        let y = [&scene.opp_slot, &scene.my_slot].into_iter().flatten()
-            .filter_map(|v| v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0))
-            .find(|&y| {
+        let mut replacements = [(true, &scene.opp_slot), (false, &scene.my_slot)].into_iter()
+            .filter_map(|(opponent, slot)| {
+                let view = slot.as_ref()?;
+                view.best(CardSet::FULL).map(|(card, margin)| (opponent, view, card, margin))
+            })
+            .filter_map(|(opponent, view, y, margin)| {
                 let ty = s.table[y as usize];
-                y != x && allowed.contains(y) && s.hand[y as usize].count == 0
-                    && ty.last == f && ty.count >= tx.count.max(3) && ty.margin > tx.margin
-                    && ty.first > tx.first && ty.first <= tx.last + 1
+                // Tre letture consecutive della carta intera possono smentire una lunga
+                // animazione ambigua. Le letture vecchie non alzano questa soglia.
+                let clarified = opponent && !view.partial && !view.recovered_outline
+                    && cards::suit(x) == cards::suit(y)
+                    && margin >= 2.0 * AUTO_MARGIN
+                    && s.their_side[y as usize].strong_run >= 3;
+                (y != x && margin >= AUTO_MARGIN && allowed.contains(y)
+                    && s.hand[y as usize].count == 0 && ty.last == f && ty.margin > tx.margin
+                    && (ty.count >= tx.count.max(3) || clarified)
+                    && ty.first > tx.first && ty.first <= tx.last + 1).then_some(y)
             });
-        let Some(y) = y else { return false };
-        while self.history.len() > len {
-            self.undo_entries();
+        let Some(y) = replacements.next() else { return false };
+        if replacements.next().is_some() { return false; }
+        let mut trial = Assistant::default();
+        trial.rec.off = true;
+        trial.pos = before;
+        trial.rec.events.extend_from_slice(&self.rec.events[..event]);
+        let observed = s.their_side[y as usize];
+        let identified = observed.count >= 2 && observed.margin >= AUTO_MARGIN && observed.last == f;
+        let crop = (observed.count > 0 && observed.last == f).then(|| s.view(y)).flatten();
+        if !trial.record_entry(y, false, identified, crop) {
+            return false;
         }
-        let s = &mut self.vision.sightings;
-        s.discard_table_read(x);
+        trial.auto_fill();
+        if !trial.rec.history_matches(&trial.pos) {
+            return false;
+        }
+
+        self.history.truncate(len);
+        self.history.extend(trial.history.into_iter().map(|(pos, count, event, auto)| {
+            (pos, count + tricks, event, auto)
+        }));
+        self.tricks.truncate(tricks);
+        self.tricks.extend(trial.tricks);
+        self.rec.events = trial.rec.events;
+        self.pos = trial.pos;
+        self.vision.sightings.discard_table_read(x);
         self.vision.last = None;
-        self.vision.auto = true;
-        let ok = self.enter(y);
-        self.vision.auto = false;
-        if ok {
-            self.vision.status = format!("Corretta una carta letta male: era {}, non {}", cards::name(y), cards::name(x));
-        }
-        ok
+        self.changed();
+        self.rec.write(&self.pos);
+        self.vision.status = format!("Corretta una carta letta male: era {}, non {}", cards::name(y), cards::name(x));
+        true
     }
 
     /// La mia ultima giocata è smentita: la carta data per giocata è di nuovo in mano, letta con
@@ -1985,6 +2019,44 @@ impl Assistant {
                 && table_size.1 > 0.0 && (h / table_size.1 - 1.0).abs() < 0.15 && (w / table_size.0 - 1.0).abs() < 0.2
         };
         let keep_table = |v: &CardView| !is_trump(v) && (still(v) || normal_table(v) || in_slot(v) || size(v).1 <= 0.0);
+        // Una risposta breve può avere dimensioni alterate dall'animazione.
+        // Senza zona manuale servono due caselle già apprese e distinguibili.
+        let learned_reply = |own: &CardView, reply: &CardView| {
+            let (w, h) = table_size;
+            let (rw, rh) = size(reply);
+            if w <= 0.0 || h <= 0.0 || !(0.65..=1.35).contains(&(rw / w))
+                || !(0.65..=1.35).contains(&(rh / h)) || !normal_table(own)
+            {
+                return false;
+            }
+            let slot = |view: &CardView| {
+                let x = (view.at[0] + view.at[2]) / 2.0;
+                let y = (view.at[1] + view.at[3]) / 2.0;
+                let mut close = slots.iter().enumerate().filter(|(_, s)| {
+                    ((s[0] - x) / w).hypot((s[1] - y) / h) <= 0.20
+                });
+                let (index, _) = close.next()?;
+                close.next().is_none().then_some(index)
+            };
+            let disjoint = own.at[2] <= reply.at[0] || reply.at[2] <= own.at[0]
+                || own.at[3] <= reply.at[1] || reply.at[3] <= own.at[1];
+            disjoint && matches!((slot(own), slot(reply)), (Some(a), Some(b)) if a != b)
+        };
+        let brief_reply = |v: &CardView| {
+            let (Some(lead), Some(own)) = (self.pos.table, scene.my_slot.as_ref()) else { return false };
+            self.pos.step() == Step::OppMove
+                && scene.manual_zones[3].map_or_else(
+                    || learned_reply(own, v),
+                    |zone| crate::vision::zones::contains_card(zone, v.at),
+                )
+                && !v.partial && !v.recovered_outline
+                && id(own) == Some(lead)
+                && v.best(CardSet::FULL).is_some_and(|(card, margin)| {
+                    Some(card) != trump && margin >= 2.0 * AUTO_MARGIN
+                        && self.pos.allowed().contains(card)
+                        && !scene.hand.iter().any(|held| id(held) == Some(card))
+                })
+        };
         let moved = scene.hand.iter().chain(&scene.opp_slot).chain(&scene.my_slot).find(|v| is_trump(v)).cloned();
         if cfg!(test) && std::env::var_os("DEBUG_PASSI").is_some() {
             for v in scene.hand.iter().filter(|v| !keep(v)) {
@@ -2008,7 +2080,7 @@ impl Assistant {
         let mut out = Scene {
             manual_zones: scene.manual_zones,
             trump: scene.trump.clone().or(moved),
-            opp_slot: scene.opp_slot.clone().filter(|v| keep_table(v)),
+            opp_slot: scene.opp_slot.clone().filter(|v| keep_table(v) || brief_reply(v)),
             my_slot: scene.my_slot.clone().filter(|v| keep_table(v)),
             hand: scene.hand.iter().filter(|v| keep(v)).cloned().collect(),
         };
@@ -4421,6 +4493,7 @@ struct Sighting {
     margin: f32,
     consecutive: u32,
     consecutive_margin: f32,
+    strong_run: u32,
 }
 
 impl Sighting {
@@ -4429,6 +4502,11 @@ impl Sighting {
             self.first = frame;
         }
         self.count += 1;
+        if margin < 2.0 * AUTO_MARGIN {
+            self.strong_run = 0;
+        } else if self.last != frame {
+            self.strong_run = if self.last.saturating_add(1) == frame { self.strong_run + 1 } else { 1 };
+        }
         if self.consecutive == 0 || self.last.saturating_add(1) < frame {
             self.consecutive = 1;
             self.consecutive_margin = margin;
@@ -4606,9 +4684,15 @@ impl Sightings {
                 self.views[c as usize] = Some((v.img.clone(), v.vis));
             }
         }
-        if let Some((c, m)) = scene.opp_slot.as_ref().and_then(best_on_table).filter(|b| b.1 >= 0.3) {
-            self.opponents[c as usize].bump(f, m);
-            self.their_side[c as usize].bump(f, m);
+        if let Some(view) = &scene.opp_slot {
+            if let Some((c, m)) = best_on_table(view).filter(|b| b.1 >= 0.3) {
+                self.opponents[c as usize].bump(f, m);
+                let sight = &mut self.their_side[c as usize];
+                sight.bump(f, m);
+                if view.partial || view.recovered_outline || overlap {
+                    sight.strong_run = 0;
+                }
+            }
         }
         if let Some((c, m)) = scene.my_slot.as_ref().and_then(best_on_table).filter(|b| b.1 >= 0.3) {
             self.my_side[c as usize].bump(f, m);
@@ -6089,6 +6173,113 @@ mod tests {
         a.set_first(ME);
         for c in [10, 20, 30] { a.enter(c); }
         a
+    }
+
+    #[test]
+    fn brief_calibrated_reply_survives_the_motion_filter() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        a.vision.table_size = (0.13, 0.19);
+        let mut own = seen(10, 5.0);
+        own.at = [0.55, 0.45, 0.68, 0.64];
+        let mut reply = seen(24, 5.0);
+        reply.at = [0.30, 0.32, 0.40, 0.46];
+        let mut scene = Scene {
+            my_slot: Some(own),
+            opp_slot: Some(reply),
+            manual_zones: [None, None, None, Some([0.25, 0.25, 0.45, 0.5])],
+            ..Default::default()
+        };
+        let mut outside_zone = scene.clone();
+        outside_zone.manual_zones[3] = Some([0.0, 0.0, 0.20, 0.20]);
+        assert!(a.settle(&outside_zone).opp_slot.is_none());
+        let reply = scene.opp_slot.take();
+        a.sync(&scene);
+        scene.opp_slot = reply;
+        a.sync(&scene);
+        scene.opp_slot = None;
+        a.sync(&scene);
+        assert!(a.pos.played.contains(24));
+        assert_eq!(a.pos.tricks, 1);
+        assert!(a.rec.history_matches(&a.pos));
+    }
+
+    #[test]
+    fn brief_reply_requires_distinct_learned_slots_without_calibration() {
+        let board = || {
+            let mut own = seen(10, 5.0);
+            own.at = [0.55, 0.45, 0.68, 0.64];
+            let mut reply = seen(24, 5.0);
+            reply.at = [0.30, 0.32, 0.40, 0.46];
+            Scene { my_slot: Some(own), opp_slot: Some(reply), ..Default::default() }
+        };
+        for learned in [false, true] {
+            let mut a = manual_turn();
+            assert!(a.enter(10));
+            a.vision.table_size = (0.13, 0.19);
+            if learned {
+                a.vision.slots = vec![[0.615, 0.545], [0.35, 0.39]];
+            }
+            let mut scene = board();
+            let reply = scene.opp_slot.take();
+            a.sync(&scene);
+            scene.opp_slot = reply;
+            a.sync(&scene);
+            scene.opp_slot = None;
+            a.sync(&scene);
+            assert_eq!(a.pos.played.contains(24), learned);
+            assert!(a.rec.history_matches(&a.pos));
+        }
+    }
+
+    #[test]
+    fn contradictory_reads_need_distinct_consecutive_strong_frames() {
+        let mut sight = Sighting::default();
+        for (frame, margin) in [(1, 5.0), (1, 5.0), (2, 1.5), (3, 5.0), (5, 5.0)] {
+            sight.bump(frame, margin);
+        }
+        assert_eq!(sight.strong_run, 1);
+        sight.bump(6, 5.0);
+        sight.bump(7, 5.0);
+        assert_eq!(sight.strong_run, 3);
+    }
+
+    #[test]
+    fn clear_seven_corrects_a_longer_misread_five() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let five = cards::make(2, 4);
+        let seven = cards::make(2, 6);
+        for _ in 0..5 {
+            a.vision.sightings.update(&Scene { opp_slot: Some(seen(five, 1.8)), ..Default::default() });
+        }
+        let len = a.history.len();
+        a.vision.auto = true;
+        assert!(a.enter(five));
+        a.vision.auto = false;
+        a.vision.last = Some((five, seen(five, 1.8).img, len));
+        let scene = Scene { my_slot: Some(seen(10, 5.0)), opp_slot: Some(seen(seven, 5.0)), ..Default::default() };
+        for _ in 0..2 {
+            a.vision.sightings.update(&scene);
+            assert!(!a.fix_last(&scene));
+        }
+        a.vision.sightings.update(&scene);
+        let before = a.pos;
+        a.vision.user_moves.push((0, Step::OppMove, five));
+        assert!(!a.fix_last(&scene));
+        assert_eq!(a.pos, before);
+        a.vision.user_moves.pop();
+        let original = std::mem::replace(&mut a.rec.events[0], Event::Pescata { carta: CardRec::of(0) });
+        let event_count = a.rec.events.len();
+        assert!(!a.fix_last(&scene));
+        assert_eq!(a.pos, before);
+        assert_eq!(a.rec.events.len(), event_count);
+        assert!(matches!(a.rec.events[0], Event::Pescata { .. }));
+        a.rec.events[0] = original;
+        assert!(a.fix_last(&scene));
+        assert!(a.pos.played.contains(seven));
+        assert!(!a.pos.played.contains(five));
+        assert!(a.rec.history_matches(&a.pos));
     }
 
     /// La partita ha in mano una carta sbagliata e lo schermo mostra per secondi un'altra carta,

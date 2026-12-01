@@ -108,7 +108,7 @@ pub(crate) fn enforce(scene: &mut Scene) {
     scene.opp_slot = one(opponent, 3);
 }
 
-fn contains_card([left, top, right, bottom]: Bounds, [l, t, r, b]: Bounds) -> bool {
+pub(crate) fn contains_card([left, top, right, bottom]: Bounds, [l, t, r, b]: Bounds) -> bool {
     let (x, y) = ((l + r) * 0.5, (t + b) * 0.5);
     l < r && t < b
         && (left..right).contains(&x) && (top..bottom).contains(&y)

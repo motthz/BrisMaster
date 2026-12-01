@@ -7499,6 +7499,9 @@ mod tests {
                         deck: true,
                     };
                     let img = table(&deal, look);
+                    if let Ok(dir) = std::env::var("SALVA") {
+                        img.save_png(std::path::Path::new(&format!("{dir}/app{style}_{name}_{}.png", cards::short(c)))).unwrap();
+                    }
                     crate::vision::detect::forget_reading_state();
                     let scene = read_briscola(&img, &Mutex::new(Memory::in_memory()));
                     let mut check = |truth: Card, view: Option<&CardView>, role: &str| {

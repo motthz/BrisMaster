@@ -1735,6 +1735,70 @@ fn relocate_twin(img: &Img, f: &Found, from: &RotRect) -> Option<Found> {
     (!same).then_some(g)
 }
 
+/// Una carta a semi (dall'Asso al Sette) che somiglia anche a un'altra dello stesso seme con un
+/// numero vicino (il 7 e il 5, il 5 e il 4, il 6 e il 4...): le due si distinguono per una fila di
+/// semi, e un rettangolo spostato di poco (una carta coperta in parte, un bordo preso male) ne
+/// taglia proprio una. Si allinea il ritaglio a ciascuna delle carte in dubbio, con piccoli
+/// spostamenti e ingrandimenti, e vale quella che, allineata al meglio, somiglia di più.
+fn settle_pips(img: &Img, f: &Found) -> Option<Found> {
+    if off("SENZA_ALLINEA_SIMILI") || f.rect.landscape() {
+        return None;
+    }
+    let sim = &f.view.sim;
+    let best = (0..40u8).max_by(|&a, &b| sim[a as usize].total_cmp(&sim[b as usize]))?;
+    let pip = |c: u8| cards::rank(c) <= 6;
+    if !pip(best) {
+        return None;
+    }
+    let mut rivals: Vec<u8> = (0..40u8)
+        .filter(|&c| c != best && pip(c) && cards::suit(c) == cards::suit(best) && sim[c as usize] >= sim[best as usize] - 0.3)
+        .collect();
+    if rivals.is_empty() {
+        return None;
+    }
+    rivals.push(best);
+    let r = f.rect;
+    let (w, l) = (r.short(), r.long());
+    let (vis, cols) = (f.view.vis, f.view.vis_cols);
+    let at = |dx: f32, dy: f32, k: f32| RotRect {
+        cx: r.cx + dx * w * r.u.0 + dy * l * r.v.0,
+        cy: r.cy + dx * w * r.u.1 + dy * l * r.v.1,
+        hw: r.hw * k,
+        hh: r.hh * k,
+        ..r
+    };
+    // In due giri: spostamenti radi, poi ingrandimenti attorno al migliore.
+    let mut rects = Vec::new();
+    for dx in [-0.12f32, -0.06, 0.0, 0.06, 0.12] {
+        for dy in [-0.06f32, 0.0, 0.06] {
+            rects.push(at(dx, dy, 1.0));
+        }
+    }
+    let mut tries = par_chunks(&rects, |rect| Try::with_cols(img, *rect, vis, cols).finish(img));
+    let score = |t: &Found| rivals.iter().map(|&c| t.view.sim[c as usize]).fold(f32::MIN, f32::max);
+    let (bx, by) = {
+        let i = (0..tries.len()).max_by(|&a, &b| score(&tries[a]).total_cmp(&score(&tries[b])))?;
+        ([-0.12f32, -0.06, 0.0, 0.06, 0.12][i / 3], [-0.06f32, 0.0, 0.06][i % 3])
+    };
+    let more: Vec<RotRect> = [0.94f32, 1.06].iter().map(|&k| at(bx, by, k)).collect();
+    tries.extend(par_chunks(&more, |rect| Try::with_cols(img, *rect, vis, cols).finish(img)));
+    // Per ciascuna carta in dubbio, la posizione in cui somiglia di più.
+    let top = |c: u8| tries.iter().max_by(|a, b| a.view.sim[c as usize].total_cmp(&b.view.sim[c as usize]));
+    let (winner, at_best) = rivals.iter().filter_map(|&c| top(c).map(|t| (c, t))).max_by(|a, b| {
+        a.1.view.sim[a.0 as usize].total_cmp(&b.1.view.sim[b.0 as usize])
+    })?;
+    let own = top(best)?.view.sim[best as usize].max(sim[best as usize]);
+    if winner == best || at_best.view.sim[winner as usize] < own + 0.03 {
+        return None;
+    }
+    if std::env::var_os("SCARTI").is_some() {
+        eprintln!("    allineata a {:.0},{:.0}: {} invece di {} ({:.2} contro {:.2})", r.cx, r.cy, cards::short(winner), cards::short(best), at_best.view.sim[winner as usize], own);
+    }
+    let mut g = at_best.clone();
+    g.alone = f.alone;
+    Some(g)
+}
+
 /// Come `refine_pose`, anche per una carta letta con sicurezza.
 fn refine_pose_any(img: &Img, f: &Found) -> Option<Found> {
     // (Anche una carta creduta coperta di lato, con la sua striscia: se intera somiglia di più,
@@ -3155,6 +3219,12 @@ fn assign_briscola(img: &Img, mut a: Analysis) -> Scene {
         eprintln!("  posa: {:?} per {} carte", tp.elapsed(), whole.len());
     }
     for (f, better) in whole.iter_mut().zip(poses) {
+        if let Some(Some(g)) = better {
+            *f = g;
+        }
+    }
+    let settled = par_map(&whole, |f| Some(settle_pips(img, f)));
+    for (f, better) in whole.iter_mut().zip(settled) {
         if let Some(Some(g)) = better {
             *f = g;
         }

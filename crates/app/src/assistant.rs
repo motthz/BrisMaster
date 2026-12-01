@@ -7373,8 +7373,10 @@ mod tests {
             let n = g.played.len() / 2 + 1;
             let mut slots: [Option<Card>; 2] = [None, None];
             let mut drawn = Vec::new();
+            let mut second = ME;
             for turn in 0..2 {
                 let p = g.to_move();
+                second = p;
                 let m = g.legal_moves().to_vec();
                 let c = m[rng.gen_range(0..m.len())];
                 let before = g.hands[0];
@@ -7396,9 +7398,14 @@ mod tests {
                 }
             }
             // La presa resta in tavola un momento.
-            look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n} in tavola"))?;
+            // (`BRIS_RISPOSTA_BREVE`: la risposta dell'avversario si vede in una schermata sola,
+            // poi la presa sparisce subito.)
+            let brief = std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "tutte" || second == OPP);
+            if !brief {
+                look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n} in tavola"))?;
+            }
             hand.extend(drawn);
-            if linger {
+            if linger && !brief {
                 look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n}, pescata con la presa in tavola"))?;
             }
             look_at(&mut a, &hand, None, None, &g, &format!("presa {n}, pescata"))?;
@@ -7446,6 +7453,90 @@ mod tests {
             }
         }
         Ok((a.pos.tricks, confirms))
+    }
+
+    /// Banco delle carte simili: ogni carta dei mazzi dell'app giocata in tavola (dalle due parti)
+    /// e in mano, su tavoli diversi (piccole, bassa risoluzione, sfocate, senza bordo, storte), e
+    /// quante volte si legge un'altra carta: con sicurezza (errore) o senza (dubbio). Le coppie
+    /// scambiate si contano a parte (il 7 col 5, il 5 col 4...). `STILE=n` un mazzo solo.
+    ///
+    /// `cargo test --release -p brismaster carte_simili -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn carte_simili() {
+        use crate::vision::reference::{card_image, STYLE_COUNT};
+        use crate::vision::synth::{table, Bg, Deal, Look, Table};
+        let d = Look::default();
+        let looks: Vec<(&str, Look)> = vec![
+            ("base", d),
+            ("piccole", Look { card_h: 80.0, ..d }),
+            ("minime", Look { card_h: 62.0, ..d }),
+            ("bassa-ris", Look { lowres: 0.55, ..d }),
+            ("sfocate", Look { blur: true, card_h: 110.0, ..d }),
+            ("senza-bordo", Look { bleed: 0.06, rounded: 0.05, ..d }),
+            ("storte", Look { table: Table::Tilted, ..d }),
+            ("legno", Look { bg: Bg::Wood, card_h: 90.0, rounded: 0.08, ..d }),
+        ];
+        let only: Option<usize> = std::env::var("STILE").ok().and_then(|v| v.parse().ok());
+        let only_look = std::env::var("ASPETTO").ok();
+        let (mut n, mut wrong, mut doubt, mut missing) = (0u32, 0u32, 0u32, 0u32);
+        let mut pairs: std::collections::BTreeMap<(Card, Card), u32> = Default::default();
+        for style in 0..STYLE_COUNT {
+            if only.is_some_and(|o| o != style) { continue; }
+            let imgs: Vec<Img> = (0..40u8).map(|c| card_image(style, c)).collect();
+            for (name, look) in &looks {
+                if only_look.as_ref().is_some_and(|o| o != name) { continue; }
+                for c in 0..40u8 {
+                    // La carta in tavola dall'avversario, in tavola da me (una vicina) e in mano.
+                    let mine = (c + 13) % 40;
+                    let hand = [(c + 1) % 40, (c + 27) % 40, (c + 21) % 40];
+                    let trump = (c + 33) % 40;
+                    let deal = Deal {
+                        hand: hand.iter().map(|&h| &imgs[h as usize]).collect(),
+                        opp: Some(&imgs[c as usize]),
+                        mine: Some(&imgs[mine as usize]),
+                        trump: Some(&imgs[trump as usize]),
+                        deck: true,
+                    };
+                    let img = table(&deal, look);
+                    crate::vision::detect::forget_reading_state();
+                    let scene = read_briscola(&img, &Mutex::new(Memory::in_memory()));
+                    let mut check = |truth: Card, view: Option<&CardView>, role: &str| {
+                        n += 1;
+                        let Some((read, margin)) = view.and_then(|v| v.best(CardSet::FULL)) else {
+                            missing += 1;
+                            println!("SIMILI app{style} {name} {role} {} non trovata", cards::short(truth));
+                            return;
+                        };
+                        if read == truth {
+                            if margin < AUTO_MARGIN { doubt += 1; }
+                            return;
+                        }
+                        *pairs.entry((truth, read)).or_default() += 1;
+                        if margin >= AUTO_MARGIN { wrong += 1; } else { doubt += 1; }
+                        println!("SIMILI app{style} {name} {role} {} letta {} margine {margin:.2}{}", cards::short(truth), cards::short(read),
+                            if margin >= AUTO_MARGIN { " ERRORE" } else { "" });
+                    };
+                    let scene = scene.unwrap_or_default();
+                    check(c, scene.opp_slot.as_ref(), "avversario");
+                    check(mine, scene.my_slot.as_ref(), "mia");
+                    // (La mano si legge da sinistra a destra, come è disegnata.)
+                    let mut read_hand: Vec<&CardView> = scene.hand.iter().collect();
+                    read_hand.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]));
+                    for (i, &h) in hand.iter().enumerate() {
+                        let v = if read_hand.len() == hand.len() { Some(read_hand[i]) }
+                            else { read_hand.iter().copied().find(|v| v.best(CardSet::FULL).is_some_and(|b| b.0 == h)) };
+                        check(h, v, "mano");
+                    }
+                }
+            }
+        }
+        let mut list: Vec<_> = pairs.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1));
+        for ((t, r), k) in list.iter().take(25) {
+            println!("SCAMBIO {} -> {}: {k}", cards::short(*t), cards::short(*r));
+        }
+        println!("== SIMILI: letture {n}, errori sicuri {wrong}, dubbi {doubt}, non trovate {missing}");
     }
 
     #[test]

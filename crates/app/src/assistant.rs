@@ -2067,13 +2067,19 @@ impl Assistant {
         // intera e con sicurezza, fra quelle che può giocare): se la presa si chiude prima che si
         // fermi, è la sua giocata.
         if !switched_off("SENZA_CARTE_IN_VOLO") && self.pos.step() == Step::OppMove {
-            if let Some(v) = scene.opp_slot.as_ref().filter(|v| !keep_table(v) && !v.partial && !v.recovered_outline) {
+            // (Una carta in volo arriva più piccola, o al più grande come le carte in tavola: una
+            // carta più grande è la finestra che ha cambiato misura, non una carta in movimento.)
+            let flying = |v: &CardView| table_size.1 > 0.0 && (0.6..=1.02).contains(&(size(v).1 / table_size.1));
+            if let Some(v) = scene.opp_slot.as_ref().filter(|v| !keep_table(v) && !v.partial && !v.recovered_outline && flying(v)) {
                 if let Some((c, m)) = v.best(CardSet::FULL).filter(|&(c, m)| {
                     m >= AUTO_MARGIN && self.pos.allowed().contains(c) && !self.pos.hand.contains(c) && Some(c) != trump
                 }) {
                     let tricks = self.pos.tricks;
                     self.vision.flights.retain(|f| f.2 == tricks);
                     self.vision.flights.push((c, m, tricks));
+                    if cfg!(test) && std::env::var_os("DEBUG_PASSI").is_some() {
+                        eprintln!("IN VOLO presa {} {} margine {m:.2} a {:?} misura {:?} tavolo {:?}", tricks + 1, cards::short(c), v.at, size(v), table_size);
+                    }
                 }
             }
         }

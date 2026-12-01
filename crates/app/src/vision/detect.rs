@@ -1774,7 +1774,7 @@ fn settle_pips(img: &Img, f: &Found, card_l: f32, first: Option<u8>) -> Option<F
     };
     // In due giri: spostamenti radi, poi ingrandimenti attorno al migliore.
     let mut rects = Vec::new();
-    const DX: [f32; 5] = [-0.08, -0.04, 0.0, 0.04, 0.08];
+    const DX: [f32; 7] = [-0.12, -0.08, -0.04, 0.0, 0.04, 0.08, 0.12];
     const DY: [f32; 7] = [-0.06, -0.04, -0.02, 0.0, 0.02, 0.04, 0.06];
     for dx in DX {
         for dy in DY {
@@ -1800,7 +1800,7 @@ fn settle_pips(img: &Img, f: &Found, card_l: f32, first: Option<u8>) -> Option<F
     // distingue queste carte).
     let peak = at_best.view.sim[winner as usize];
     let counted: Vec<(u8, &Found)> = rivals.iter().filter_map(|&c| top(c).map(|t| (c, t)))
-        .filter(|(c, t)| t.view.sim[*c as usize] >= peak - 0.15
+        .filter(|(c, t)| t.view.sim[*c as usize] >= peak - 0.10
             && super::pips::count(&t.view.img).is_some_and(|n| super::pips::expected()[*c as usize].contains(&n)))
         .collect();
     if std::env::var_os("SCARTI").is_some() {

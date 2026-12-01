@@ -1707,13 +1707,23 @@ impl Assistant {
             return false;
         }
         let (tx, f) = (s.table[x as usize], s.frame);
-        let y = [&scene.opp_slot, &scene.my_slot].into_iter().flatten()
-            .filter_map(|v| v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0))
-            .find(|&y| {
+        let y = [(true, &scene.opp_slot), (false, &scene.my_slot)].into_iter()
+            .filter_map(|(opponent, slot)| {
+                let view = slot.as_ref()?;
+                view.best(CardSet::FULL).map(|(card, margin)| (opponent, view, card, margin))
+            })
+            .find_map(|(opponent, view, y, margin)| {
                 let ty = s.table[y as usize];
-                y != x && allowed.contains(y) && s.hand[y as usize].count == 0
-                    && ty.last == f && ty.count >= tx.count.max(3) && ty.margin > tx.margin
-                    && ty.first > tx.first && ty.first <= tx.last + 1
+                // Tre letture consecutive della carta intera possono smentire una lunga
+                // animazione ambigua. Le letture vecchie non alzano questa soglia.
+                let clarified = opponent && !view.partial && !view.recovered_outline
+                    && cards::suit(x) == cards::suit(y)
+                    && margin >= 2.0 * AUTO_MARGIN
+                    && s.their_side[y as usize].stable_at(f, 3, 2.0 * AUTO_MARGIN);
+                (y != x && margin >= AUTO_MARGIN && allowed.contains(y)
+                    && s.hand[y as usize].count == 0 && ty.last == f && ty.margin > tx.margin
+                    && (ty.count >= tx.count.max(3) || clarified)
+                    && ty.first > tx.first && ty.first <= tx.last + 1).then_some(y)
             });
         let Some(y) = y else { return false };
         while self.history.len() > len {
@@ -1981,6 +1991,20 @@ impl Assistant {
                 && table_size.1 > 0.0 && (h / table_size.1 - 1.0).abs() < 0.15 && (w / table_size.0 - 1.0).abs() < 0.2
         };
         let keep_table = |v: &CardView| !is_trump(v) && (still(v) || normal_table(v) || in_slot(v) || size(v).1 <= 0.0);
+        // La risposta può essere visibile per una sola cattura, durante il ritiro
+        // della presa. Una zona calibrata e l'apertura ancora visibile fissano il ruolo.
+        let brief_reply = |v: &CardView| {
+            let Some(lead) = self.pos.table else { return false };
+            self.pos.step() == Step::OppMove
+                && scene.manual_zones[3].is_some_and(|zone| crate::vision::zones::contains_card(zone, v.at))
+                && !v.partial && !v.recovered_outline
+                && scene.my_slot.as_ref().is_some_and(|own| id(own) == Some(lead))
+                && v.best(CardSet::FULL).is_some_and(|(card, margin)| {
+                    Some(card) != trump && margin >= 2.0 * AUTO_MARGIN
+                        && self.pos.allowed().contains(card)
+                        && !scene.hand.iter().any(|held| id(held) == Some(card))
+                })
+        };
         let moved = scene.hand.iter().chain(&scene.opp_slot).chain(&scene.my_slot).find(|v| is_trump(v)).cloned();
         if cfg!(test) && std::env::var_os("DEBUG_PASSI").is_some() {
             for v in scene.hand.iter().filter(|v| !keep(v)) {
@@ -1990,7 +2014,7 @@ impl Assistant {
         let mut out = Scene {
             manual_zones: scene.manual_zones,
             trump: scene.trump.clone().or(moved),
-            opp_slot: scene.opp_slot.clone().filter(|v| keep_table(v)),
+            opp_slot: scene.opp_slot.clone().filter(|v| keep_table(v) || brief_reply(v)),
             my_slot: scene.my_slot.clone().filter(|v| keep_table(v)),
             hand: scene.hand.iter().filter(|v| keep(v)).cloned().collect(),
         };
@@ -6049,6 +6073,59 @@ mod tests {
         a.set_first(ME);
         for c in [10, 20, 30] { a.enter(c); }
         a
+    }
+
+    #[test]
+    fn brief_calibrated_reply_survives_the_motion_filter() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        a.vision.table_size = (0.13, 0.19);
+        let mut own = seen(10, 5.0);
+        own.at = [0.55, 0.45, 0.68, 0.64];
+        let mut reply = seen(24, 5.0);
+        reply.at = [0.30, 0.32, 0.40, 0.46];
+        let mut scene = Scene {
+            my_slot: Some(own),
+            opp_slot: Some(reply),
+            manual_zones: [None, None, None, Some([0.25, 0.25, 0.45, 0.5])],
+            ..Default::default()
+        };
+        let mut outside_zone = scene.clone();
+        outside_zone.manual_zones[3] = Some([0.0, 0.0, 0.20, 0.20]);
+        assert!(a.settle(&outside_zone).opp_slot.is_none());
+        let reply = scene.opp_slot.take();
+        a.sync(&scene);
+        scene.opp_slot = reply;
+        a.sync(&scene);
+        scene.opp_slot = None;
+        a.sync(&scene);
+        assert!(a.pos.played.contains(24));
+        assert_eq!(a.pos.tricks, 1);
+        assert!(a.rec.history_matches(&a.pos));
+    }
+
+    #[test]
+    fn clear_seven_corrects_a_longer_misread_five() {
+        let mut a = manual_turn();
+        assert!(a.enter(10));
+        let five = cards::make(2, 4);
+        let seven = cards::make(2, 6);
+        for _ in 0..5 {
+            a.vision.sightings.update(&Scene { opp_slot: Some(seen(five, 1.8)), ..Default::default() });
+        }
+        let len = a.history.len();
+        assert!(a.enter(five));
+        a.vision.last = Some((five, seen(five, 1.8).img, len));
+        let scene = Scene { my_slot: Some(seen(10, 5.0)), opp_slot: Some(seen(seven, 5.0)), ..Default::default() };
+        for _ in 0..2 {
+            a.vision.sightings.update(&scene);
+            assert!(!a.fix_last(&scene));
+        }
+        a.vision.sightings.update(&scene);
+        assert!(a.fix_last(&scene));
+        assert!(a.pos.played.contains(seven));
+        assert!(!a.pos.played.contains(five));
+        assert!(a.rec.history_matches(&a.pos));
     }
 
     /// La partita ha in mano una carta sbagliata e lo schermo mostra per secondi un'altra carta,

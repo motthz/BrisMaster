@@ -1,0 +1,48 @@
+name: Confronto riconoscimento Briscola
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Confronta la candidata con l'ultima release stabile
+        shell: bash
+        run: |
+          set -euo pipefail
+          reference=$(git tag --merged HEAD --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ { print }')
+          test -n "$reference"
+          git worktree add --detach _bris_reference "$reference"
+          # La stessa strumentazione di test legge entrambe le versioni.
+          cp crates/app/src/assistant/session_replay.rs _bris_reference/crates/app/src/assistant/session_replay.rs
+          mkdir -p recognition-results
+          printf '%s\n' "$(git rev-parse "$reference")" "$(git rev-parse HEAD)" > recognition-results/commits.txt
+
+          build_test() {
+            local manifest="$1" target="$2" log="$3"
+            CARGO_TARGET_DIR="$target" cargo test --manifest-path "$manifest" --release -p brismaster --no-run --message-format=json > "$log"
+            python -c "import json,sys; print(next(e['executable'] for e in map(json.loads, open(sys.argv[1], encoding='utf-8')) if e.get('executable') and e['target']['name'] == 'brismaster' and e['profile']['test']))" "$log"
+          }
+          reference_bin=$(build_test _bris_reference/Cargo.toml "$PWD/target-recognition-reference" recognition-results/reference-build.jsonl)
+          candidate_bin=$(build_test Cargo.toml "$PWD/target" recognition-results/candidate-build.jsonl)
+
+          status=0
+          python scripts/audit-brisco/run_recognition_matrix.py "$reference_bin" recognition-results/reference || status=1
+          python scripts/audit-brisco/run_recognition_matrix.py "$candidate_bin" recognition-results/candidate || status=1
+          python scripts/audit-brisco/check_recognition_matrix.py recognition-results/reference recognition-results/candidate | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: briscola-recognition-comparison
+          path: recognition-results/

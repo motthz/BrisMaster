@@ -2608,6 +2608,46 @@ fn framed_viewport(img: &Img) -> Option<[usize; 4]> {
     Some([left, top, right, bottom])
 }
 
+/// Cerca una carta affiancata il cui disegno ha diviso il contorno bianco.
+/// Usa le coordinate dell'intero fotogramma, anche dopo una lettura ritagliata.
+pub(super) fn recover_adjacent_play(img: &Img, scene: &mut Scene) {
+    let (Some(left), Some(right)) = (
+        scene.hand.first().map(super::center),
+        scene.hand.last().map(super::center),
+    ) else { return };
+    let center = 0.5 * (left[0] + right[0]) * img.w as f32;
+    let one = match (&scene.opp_slot, &scene.my_slot) {
+        (Some(card), None) | (None, Some(card)) if !card.partial && !card.recovered_outline => card,
+        _ => return,
+    };
+    let [height, width] = one.px;
+    let [x, y] = super::center(one);
+    let (x, y) = (x * img.w as f32, y * img.h as f32);
+    if scene.hand.len() < 2 || width <= 0.0 || height <= width
+        || !(0.50..=0.85).contains(&((x - center).abs() / width))
+        || (y - 0.5 * img.h as f32).abs() > 0.25 * height
+        || !one.best(cards::CardSet::FULL).is_some_and(|(id, _)| one.sim[id as usize] >= KNOWN_DECK)
+    { return; }
+    let rect = RotRect {
+        cx: 2.0 * center - x, cy: y, u: (1.0, 0.0), v: (0.0, 1.0),
+        hw: width / 2.0, hh: height / 2.0,
+    };
+    let [left, top, right, bottom] = rect.bounds(img);
+    if left < 0.0 || top < 0.0 || right > 1.0 || bottom > 1.0
+        || traits(&warp(img, &rect), WHOLE).0 < 0.76
+    { return; }
+    let Some(found) = as_full(img, &rect).filter(|card| card.score >= KNOWN_DECK) else { return };
+    let Some((id, _)) = found.view.best(cards::CardSet::FULL).filter(|&(_, margin)| margin >= 1.4) else { return };
+    if scene.hand.iter().chain(scene.trump.iter()).chain(std::iter::once(one))
+        .any(|known| known.best(cards::CardSet::FULL).is_some_and(|(other, _)| id == other))
+    { return; }
+
+    let one = scene.opp_slot.take().or_else(|| scene.my_slot.take()).unwrap();
+    let (opp, mine) = if rect.cx < x { (found.view, one) } else { (one, found.view) };
+    scene.opp_slot = Some(opp);
+    scene.my_slot = Some(mine);
+}
+
 /// Divide le carte scoperte trovate sullo schermo fra briscola, tavolo e mano.
 pub fn scene(img: &Img) -> Scene {
     let Some([left, top, right, bottom]) = framed_viewport(img) else {

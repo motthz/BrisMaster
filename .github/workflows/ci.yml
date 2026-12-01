@@ -6,6 +6,10 @@ on:
   pull_request:
 
 jobs:
+  riconoscimento:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/recognition.yml
+
   test:
     runs-on: windows-latest
     steps:
@@ -16,6 +20,10 @@ jobs:
         run: cargo test --workspace --release
       - name: Build app
         run: cargo build --release -p brismaster
+      - name: Prova cattura sul desktop del runner
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: cargo test --release -p brismaster native_window_move_resize_minimize_restore -- --ignored --nocapture
       # Lo stesso installatore della release, per accorgersi subito se lo script non compila.
       - name: Installatore
         shell: pwsh

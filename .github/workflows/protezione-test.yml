@@ -1,0 +1,26 @@
+name: Protezione banco di prova
+
+# Impedisce che una PR (anche automatica) passi il confronto indebolendo i test:
+# i test esistenti si possono solo estendere. Un umano può sbloccare una PR
+# con l'etichetta `modifica-test-approvata`.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  protezione:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Controlla che il banco di prova non sia indebolito
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'modifica-test-approvata') }}
+        run: python3 .github/scripts/protezione_test.py "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
+      - name: Sbloccata da un umano
+        if: ${{ contains(github.event.pull_request.labels.*.name, 'modifica-test-approvata') }}
+        run: echo "Etichetta modifica-test-approvata presente, controllo saltato."

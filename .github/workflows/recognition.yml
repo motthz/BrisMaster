@@ -21,7 +21,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          reference=$(git tag --merged HEAD --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ { print }')
+          # Anche le revisioni a quattro cifre (v0.7.0.1, v0.7.0.2...): ogni release si confronta con la precedente.
+          reference=$(git tag --merged HEAD --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$/ && !seen++ { print }')
           test -n "$reference"
           git worktree add --detach _bris_reference "$reference"
           # La stessa strumentazione di test legge entrambe le versioni.

@@ -9,7 +9,8 @@ permissions:
 jobs:
   compare:
     runs-on: windows-latest
-    timeout-minutes: 45
+    # I due build e le matrici appaiate possono superare 45 minuti a cache fredda.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:

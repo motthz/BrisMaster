@@ -1137,7 +1137,17 @@ fn as_full(img: &Img, r: &RotRect) -> Option<Found> {
         let (border, ink) = traits(&f.view.img, f.view.vis);
         eprintln!("    scartata a {:.0},{:.0} {:.0}x{:.0}: veloce {:.2} punteggio {:.2} cornice {border:.2} disegno {ink:.2} tavolo dentro {:.2}", r.cx, r.cy, r.long(), r.short(), up.max(down), f.score, f.inside);
     }
-    f.accepted(ACCEPT).then(|| f.mark_alone())
+    if f.accepted(ACCEPT) {
+        return Some(f.mark_alone());
+    }
+    // Una carta storta (in volo verso il tavolo, girata a metà animazione) dentro un rettangolo
+    // dritto: la cornice sembra rotta ai lati, ma il resto somiglia. Si riprova girata e spostata.
+    if !off("SENZA_CARTA_STORTA") && f.score >= 0.7 && f.inside < 0.2 {
+        if let Some(g) = refine_pose_any(img, &f).filter(|g| g.accepted(ACCEPT)) {
+            return Some(g.mark_alone());
+        }
+    }
+    None
 }
 
 /// Fra le posizioni possibili di una carta di un mazzo sconosciuto (che non somiglia a nessuna
@@ -1402,6 +1412,8 @@ fn stacked(img: &Img, r: &RotRect, card_l: f32, card_w: f32) -> Vec<Found> {
             if f.accepted(ACCEPT) {
                 out.push(f.mark_alone());
             }
+        } else if let Some(f) = borderless_pick(img, &tries) {
+            out.push(f);
         } else if let Some(f) = unknown_pick(img, &tries) {
             out.push(f);
             unknown += 1;
@@ -1411,6 +1423,20 @@ fn stacked(img: &Img, r: &RotRect, card_l: f32, card_w: f32) -> Vec<Found> {
         out.clear();
     }
     out
+}
+
+/// Fra le posizioni possibili di una carta senza cornice (il disegno arriva fino al bordo e il
+/// confronto veloce, che guarda la cornice, non la vede), quella che il confronto completo
+/// riconosce come una carta dei mazzi noti.
+fn borderless_pick(img: &Img, rects: &[RotRect]) -> Option<Found> {
+    if off("SENZA_PILA_SENZA_CORNICE") {
+        return None;
+    }
+    par_chunks(rects, |r| Try::new(img, *r, WHOLE).finish(img))
+        .into_iter()
+        .filter(|f| f.score >= KNOWN_DECK && f.accepted(ACCEPT))
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .map(|f| f.mark_alone())
 }
 
 /// Frazione del rettangolo disegnata a colori vivi (su una griglia di punti).
@@ -1717,6 +1743,92 @@ fn relocate_twin(img: &Img, f: &Found, from: &RotRect) -> Option<Found> {
     let g = Try::with_cols(img, best?.1, WHOLE, WHOLE).finish(img);
     let same = g.view.best(briscola_core::cards::CardSet::FULL).map(|b| b.0) == f.view.best(briscola_core::cards::CardSet::FULL).map(|b| b.0);
     (!same).then_some(g)
+}
+
+/// Una carta a semi (dall'Asso al Sette) che somiglia anche a un'altra dello stesso seme con un
+/// numero vicino (il 7 e il 5, il 5 e il 4, il 6 e il 4...): le due si distinguono per una fila di
+/// semi, e un rettangolo spostato di poco (una carta coperta in parte, un bordo preso male) ne
+/// taglia proprio una. Si allinea il ritaglio a ciascuna delle carte in dubbio, con piccoli
+/// spostamenti e ingrandimenti, e vale quella che, allineata al meglio, somiglia di più.
+fn settle_pips(img: &Img, f: &Found, card_l: f32, first: Option<u8>) -> Option<Found> {
+    if off("SENZA_ALLINEA_SIMILI") || f.rect.landscape() {
+        return None;
+    }
+    let sim = &f.view.sim;
+    let best = (0..40u8).max_by(|&a, &b| sim[a as usize].total_cmp(&sim[b as usize]))?;
+    let pip = |c: u8| cards::rank(c) <= 6;
+    if !pip(best) {
+        return None;
+    }
+    // (Anche la carta letta prima di aggiustare la posizione: lo spostamento può aver tagliato
+    // proprio la fila di semi che le distingue.)
+    let mut rivals: Vec<u8> = (0..40u8)
+        .filter(|&c| c != best && pip(c) && cards::suit(c) == cards::suit(best)
+            && (sim[c as usize] >= sim[best as usize] - 0.3 || Some(c) == first))
+        .collect();
+    if rivals.is_empty() {
+        return None;
+    }
+    rivals.push(best);
+    let r = f.rect;
+    let (w, l) = (r.short(), r.long());
+    let (vis, cols) = (f.view.vis, f.view.vis_cols);
+    // L'asse lungo e quello corto della carta (il rettangolo può averli in un ordine o nell'altro).
+    let (across, along) = if r.hh >= r.hw { (r.u, r.v) } else { (r.v, r.u) };
+    let at = |dx: f32, dy: f32, k: f32| RotRect {
+        cx: r.cx + dx * w * across.0 + dy * l * along.0,
+        cy: r.cy + dx * w * across.1 + dy * l * along.1,
+        hw: r.hw * k,
+        hh: r.hh * k,
+        ..r
+    };
+    // In due giri: spostamenti radi, poi ingrandimenti attorno al migliore.
+    let mut rects = Vec::new();
+    const DX: [f32; 7] = [-0.12, -0.08, -0.04, 0.0, 0.04, 0.08, 0.12];
+    const DY: [f32; 7] = [-0.06, -0.04, -0.02, 0.0, 0.02, 0.04, 0.06];
+    for dx in DX {
+        for dy in DY {
+            rects.push(at(dx, dy, 1.0));
+        }
+    }
+    let mut tries = par_chunks(&rects, |rect| Try::with_cols(img, *rect, vis, cols).finish(img));
+    let score = |t: &Found| rivals.iter().map(|&c| t.view.sim[c as usize]).fold(f32::MIN, f32::max);
+    let (bx, by) = {
+        let i = (0..tries.len()).max_by(|&a, &b| score(&tries[a]).total_cmp(&score(&tries[b])))?;
+        (DX[i / DY.len()], DY[i % DY.len()])
+    };
+    let more: Vec<RotRect> = [0.97f32, 1.03].iter().map(|&k| at(bx, by, k)).collect();
+    tries.extend(par_chunks(&more, |rect| Try::with_cols(img, *rect, vis, cols).finish(img)));
+    // Per ciascuna carta in dubbio, la posizione in cui somiglia di più.
+    let top = |c: u8| tries.iter().max_by(|a, b| a.view.sim[c as usize].total_cmp(&b.view.sim[c as usize]));
+    let (winner, at_best) = rivals.iter().filter_map(|&c| top(c).map(|t| (c, t))).max_by(|a, b| {
+        a.1.view.sim[a.0 as usize].total_cmp(&b.1.view.sim[b.0 as usize])
+    })?;
+    let own = top(best)?.view.sim[best as usize].max(sim[best as usize]);
+    // I semi contati nel ritaglio, quando dicono una carta sola fra quelle in dubbio e questa
+    // somiglia quasi quanto la migliore: decidono loro (le file di semi sono proprio quello che
+    // distingue queste carte).
+    let peak = at_best.view.sim[winner as usize];
+    let counted: Vec<(u8, &Found)> = rivals.iter().filter_map(|&c| top(c).map(|t| (c, t)))
+        .filter(|(c, t)| t.view.sim[*c as usize] >= peak - 0.10
+            && super::pips::count(&t.view.img).is_some_and(|n| super::pips::expected()[*c as usize].contains(&n)))
+        .collect();
+    if std::env::var_os("SCARTI").is_some() {
+        eprintln!("    simili a {:.0},{:.0}: {}", r.cx, r.cy, rivals.iter().filter_map(|&c| top(c).map(|t| format!("{} {:.3} semi {:?}", cards::short(c), t.view.sim[c as usize], super::pips::count(&t.view.img)))).collect::<Vec<_>>().join(", "));
+    }
+    let (winner, at_best) = match counted.as_slice() {
+        [(c, t)] if !off("SENZA_SEMI_CONTATI") => (*c, *t),
+        _ => (winner, at_best),
+    };
+    if winner == best || (at_best.view.sim[winner as usize] < own + 0.03 && counted.len() != 1) {
+        return None;
+    }
+    if std::env::var_os("SCARTI").is_some() {
+        eprintln!("    allineata a {:.0},{:.0}: {} invece di {} ({:.2} contro {:.2})", r.cx, r.cy, cards::short(winner), cards::short(best), at_best.view.sim[winner as usize], own);
+    }
+    let mut g = at_best.clone();
+    g.alone = f.alone;
+    Some(g)
 }
 
 /// Come `refine_pose`, anche per una carta letta con sicurezza.
@@ -2321,8 +2433,12 @@ fn analyze_shaped(img: &Img, p: &Paper, shaped: fn(&RotRect) -> bool, small: boo
         // riquadro o una scritta chiara del sito.
         // (Una zona molto bianca è un riquadro, a meno che dentro ci siano disegni colorati: una
         // carta attaccata a un foglietto.)
+        // (Anche una colonna appena più lunga di una carta e larga una carta: due carte in tavola
+        // una sopra l'altra che si toccano appena, quando il disegno senza cornice ne stacca un pezzo.)
+        let column = !off("SENZA_COLONNA_CORTA")
+            && known_l.zip(known_w).is_some_and(|(l, w)| b.rect.long() >= 1.25 * l && (0.8..=1.5).contains(&(b.rect.short() / w)));
         let merged = (b.white < 0.85 || colored(img, &b.rect) >= 0.03)
-            && known_l.is_none_or(|l| (1.35..20.0).contains(&(b.rect.area() / (l * l * RATIO))));
+            && known_l.is_none_or(|l| (1.35..20.0).contains(&(b.rect.area() / (l * l * RATIO))) || column);
         let piece = |q: &Blob| match known_l {
             Some(l) => (0.8..=1.2).contains(&(q.rect.long() / l)),
             None => q.rect.long() >= 0.5 * b.rect.long() && q.rect.area() < 0.85 * b.rect.area(),
@@ -2646,6 +2762,61 @@ pub(super) fn recover_adjacent_play(img: &Img, scene: &mut Scene) {
     let (opp, mine) = if rect.cx < x { (found.view, one) } else { (one, found.view) };
     scene.opp_slot = Some(opp);
     scene.my_slot = Some(mine);
+}
+
+/// Cerca la carta della mano rimasta fra due carte lette, quando fra loro c'è il posto di una
+/// carta: il disegno che arriva fino al bordo (siti senza cornice) spezza il contorno bianco e la
+/// carta non si trova da sola. Vale solo una lettura sicura di una carta non già vista.
+pub(super) fn recover_hand_gap(img: &Img, scene: &mut Scene) {
+    if off("SENZA_BUCO_IN_MANO") || scene.hand.len() < 2 || scene.hand.len() >= 3 {
+        return;
+    }
+    let mut hand: Vec<(f32, f32, f32, f32)> = scene
+        .hand
+        .iter()
+        .map(|v| {
+            let [x, y] = super::center(v);
+            (x * img.w as f32, y * img.h as f32, v.px[0], v.px[1])
+        })
+        .collect();
+    hand.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in hand.windows(2) {
+        let [(xa, ya, ha, wa), (xb, yb, hb, wb)] = [pair[0], pair[1]];
+        let (h, w) = ((ha + hb) / 2.0, (wa + wb) / 2.0);
+        if w <= 0.0 || h <= w || (ha - hb).abs() > 0.1 * h || (wa - wb).abs() > 0.1 * w
+            || (ya - yb).abs() > 0.15 * h || !(1.8..=2.6).contains(&((xb - xa) / w))
+        {
+            continue;
+        }
+        let rect = RotRect {
+            cx: (xa + xb) / 2.0, cy: (ya + yb) / 2.0, u: (1.0, 0.0), v: (0.0, 1.0),
+            hw: w / 2.0, hh: h / 2.0,
+        };
+        let [left, top, right, bottom] = rect.bounds(img);
+        if left < 0.0 || top < 0.0 || right > 1.0 || bottom > 1.0 {
+            continue;
+        }
+        // (La cornice è tagliata: si legge come carta intera senza chiedere il contorno bianco.)
+        let quick = |r: &RotRect| reference::quick_tops(&warp(img, r), &[WHOLE])[0];
+        let rect = if quick(&rect.flipped()) > quick(&rect) + 0.03 { rect.flipped() } else { rect };
+        let found = Try::new(img, rect, WHOLE).finish(img);
+        if found.score < 0.55 {
+            continue;
+        }
+        let Some((id, _)) = found.view.best(cards::CardSet::FULL).filter(|&(_, margin)| margin >= 1.4) else { continue };
+        if scene.hand.iter().chain(&scene.trump).chain(&scene.opp_slot).chain(&scene.my_slot)
+            .any(|known| known.best(cards::CardSet::FULL).is_some_and(|(other, _)| id == other))
+        {
+            continue;
+        }
+        if std::env::var_os("SCARTI").is_some() {
+            eprintln!("    buco in mano a {:.0},{:.0}: {} punteggio {:.2}", rect.cx, rect.cy, cards::short(id), found.score);
+        }
+        let at = found.view.at[0];
+        let i = scene.hand.iter().position(|v| v.at[0] > at).unwrap_or(scene.hand.len());
+        scene.hand.insert(i, found.view);
+        return;
+    }
 }
 
 /// Divide le carte scoperte trovate sullo schermo fra briscola, tavolo e mano.
@@ -3075,11 +3246,19 @@ fn assign_briscola(img: &Img, mut a: Analysis) -> Scene {
     // Le carte lette senza sicurezza si riprovano un po' girate e spostate: il rettangolo trovato
     // può essere storto (le carte ai lati di un ventaglio) o preso a metà con la carta accanto.
     let tp = std::time::Instant::now();
+    let first_read: Vec<Option<u8>> = whole.iter().map(|f| f.view.best(cards::CardSet::FULL).map(|b| b.0)).collect();
     let poses = par_map(&whole, |f| Some(refine_pose(img, f)));
     if std::env::var_os("TEMPI").is_some() {
         eprintln!("  posa: {:?} per {} carte", tp.elapsed(), whole.len());
     }
     for (f, better) in whole.iter_mut().zip(poses) {
+        if let Some(Some(g)) = better {
+            *f = g;
+        }
+    }
+    let pairs: Vec<(Found, Option<u8>)> = whole.iter().cloned().zip(first_read).collect();
+    let settled = par_map(&pairs, |(f, first)| Some(settle_pips(img, f, card_l, *first)));
+    for (f, better) in whole.iter_mut().zip(settled) {
         if let Some(Some(g)) = better {
             *f = g;
         }

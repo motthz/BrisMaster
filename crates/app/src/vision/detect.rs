@@ -1402,6 +1402,8 @@ fn stacked(img: &Img, r: &RotRect, card_l: f32, card_w: f32) -> Vec<Found> {
             if f.accepted(ACCEPT) {
                 out.push(f.mark_alone());
             }
+        } else if let Some(f) = borderless_pick(img, &tries) {
+            out.push(f);
         } else if let Some(f) = unknown_pick(img, &tries) {
             out.push(f);
             unknown += 1;
@@ -1411,6 +1413,20 @@ fn stacked(img: &Img, r: &RotRect, card_l: f32, card_w: f32) -> Vec<Found> {
         out.clear();
     }
     out
+}
+
+/// Fra le posizioni possibili di una carta senza cornice (il disegno arriva fino al bordo e il
+/// confronto veloce, che guarda la cornice, non la vede), quella che il confronto completo
+/// riconosce come una carta dei mazzi noti.
+fn borderless_pick(img: &Img, rects: &[RotRect]) -> Option<Found> {
+    if off("SENZA_PILA_SENZA_CORNICE") {
+        return None;
+    }
+    par_chunks(rects, |r| Try::new(img, *r, WHOLE).finish(img))
+        .into_iter()
+        .filter(|f| f.score >= KNOWN_DECK && f.accepted(ACCEPT))
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .map(|f| f.mark_alone())
 }
 
 /// Frazione del rettangolo disegnata a colori vivi (su una griglia di punti).
@@ -2321,8 +2337,12 @@ fn analyze_shaped(img: &Img, p: &Paper, shaped: fn(&RotRect) -> bool, small: boo
         // riquadro o una scritta chiara del sito.
         // (Una zona molto bianca è un riquadro, a meno che dentro ci siano disegni colorati: una
         // carta attaccata a un foglietto.)
+        // (Anche una colonna appena più lunga di una carta e larga una carta: due carte in tavola
+        // una sopra l'altra che si toccano appena, quando il disegno senza cornice ne stacca un pezzo.)
+        let column = !off("SENZA_COLONNA_CORTA")
+            && known_l.zip(known_w).is_some_and(|(l, w)| b.rect.long() >= 1.25 * l && (0.8..=1.5).contains(&(b.rect.short() / w)));
         let merged = (b.white < 0.85 || colored(img, &b.rect) >= 0.03)
-            && known_l.is_none_or(|l| (1.35..20.0).contains(&(b.rect.area() / (l * l * RATIO))));
+            && known_l.is_none_or(|l| (1.35..20.0).contains(&(b.rect.area() / (l * l * RATIO))) || column);
         let piece = |q: &Blob| match known_l {
             Some(l) => (0.8..=1.2).contains(&(q.rect.long() / l)),
             None => q.rect.long() >= 0.5 * b.rect.long() && q.rect.area() < 0.85 * b.rect.area(),
@@ -2646,6 +2666,61 @@ pub(super) fn recover_adjacent_play(img: &Img, scene: &mut Scene) {
     let (opp, mine) = if rect.cx < x { (found.view, one) } else { (one, found.view) };
     scene.opp_slot = Some(opp);
     scene.my_slot = Some(mine);
+}
+
+/// Cerca la carta della mano rimasta fra due carte lette, quando fra loro c'è il posto di una
+/// carta: il disegno che arriva fino al bordo (siti senza cornice) spezza il contorno bianco e la
+/// carta non si trova da sola. Vale solo una lettura sicura di una carta non già vista.
+pub(super) fn recover_hand_gap(img: &Img, scene: &mut Scene) {
+    if off("SENZA_BUCO_IN_MANO") || scene.hand.len() < 2 || scene.hand.len() >= 3 {
+        return;
+    }
+    let mut hand: Vec<(f32, f32, f32, f32)> = scene
+        .hand
+        .iter()
+        .map(|v| {
+            let [x, y] = super::center(v);
+            (x * img.w as f32, y * img.h as f32, v.px[0], v.px[1])
+        })
+        .collect();
+    hand.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in hand.windows(2) {
+        let [(xa, ya, ha, wa), (xb, yb, hb, wb)] = [pair[0], pair[1]];
+        let (h, w) = ((ha + hb) / 2.0, (wa + wb) / 2.0);
+        if w <= 0.0 || h <= w || (ha - hb).abs() > 0.1 * h || (wa - wb).abs() > 0.1 * w
+            || (ya - yb).abs() > 0.15 * h || !(1.8..=2.6).contains(&((xb - xa) / w))
+        {
+            continue;
+        }
+        let rect = RotRect {
+            cx: (xa + xb) / 2.0, cy: (ya + yb) / 2.0, u: (1.0, 0.0), v: (0.0, 1.0),
+            hw: w / 2.0, hh: h / 2.0,
+        };
+        let [left, top, right, bottom] = rect.bounds(img);
+        if left < 0.0 || top < 0.0 || right > 1.0 || bottom > 1.0 {
+            continue;
+        }
+        // (La cornice è tagliata: si legge come carta intera senza chiedere il contorno bianco.)
+        let quick = |r: &RotRect| reference::quick_tops(&warp(img, r), &[WHOLE])[0];
+        let rect = if quick(&rect.flipped()) > quick(&rect) + 0.03 { rect.flipped() } else { rect };
+        let found = Try::new(img, rect, WHOLE).finish(img);
+        if found.score < 0.55 {
+            continue;
+        }
+        let Some((id, _)) = found.view.best(cards::CardSet::FULL).filter(|&(_, margin)| margin >= 1.4) else { continue };
+        if scene.hand.iter().chain(&scene.trump).chain(&scene.opp_slot).chain(&scene.my_slot)
+            .any(|known| known.best(cards::CardSet::FULL).is_some_and(|(other, _)| id == other))
+        {
+            continue;
+        }
+        if std::env::var_os("SCARTI").is_some() {
+            eprintln!("    buco in mano a {:.0},{:.0}: {} punteggio {:.2}", rect.cx, rect.cy, cards::short(id), found.score);
+        }
+        let at = found.view.at[0];
+        let i = scene.hand.iter().position(|v| v.at[0] > at).unwrap_or(scene.hand.len());
+        scene.hand.insert(i, found.view);
+        return;
+    }
 }
 
 /// Divide le carte scoperte trovate sullo schermo fra briscola, tavolo e mano.

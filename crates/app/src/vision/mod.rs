@@ -357,6 +357,7 @@ fn count(scene: &Scene) -> usize {
 fn focused_scene(img: &Img) -> Scene {
     let mut scene = focused_scene_inner(img);
     detect::recover_adjacent_play(img, &mut scene);
+    detect::recover_hand_gap(img, &mut scene);
     place_table(&mut scene);
     scene
 }

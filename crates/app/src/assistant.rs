@@ -3009,13 +3009,14 @@ impl Assistant {
             // aperto non si vede più in tavola.)
             if pos.step() != Step::OppMove
                 || !(sights.drew_after(&pos) || (pos.table.is_none() && sights.answered(&pos))
-                    || (!switched_off("SENZA_CARTE_IN_VOLO") && sights.lead_gone(&pos)))
+                    || (!switched_off("SENZA_PRESA_CHIUSA_SENZA_PESCATA") && sights.lead_gone(&pos)))
             {
                 return false;
             }
             // Vista solo in volo: una carta sola, intera, che può aver giocato; messa da sola se
             // letta con molta sicurezza, se no proposta.
             let flown: Vec<(Card, f32)> = self.vision.flights.iter()
+                .filter(|_| !switched_off("SENZA_CARTE_IN_VOLO"))
                 .filter(|f| f.2 == pos.tricks && pos.allowed().contains(f.0) && !pos.hand.contains(f.0)
                     && !self.vision.doubts.contains(&(Step::OppMove, f.0)))
                 .map(|f| (f.0, f.1))

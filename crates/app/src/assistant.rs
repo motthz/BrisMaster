@@ -482,6 +482,10 @@ struct Vision {
     /// Esperimento E1 (`SPER_MIGLIORE=1`, solo nelle prove): per ogni carta ferma, la lettura
     /// della schermata in cui somigliava di più a una carta di riferimento (posto, punteggi, somiglianza).
     best_views: Vec<([f32; 4], [f32; 40], f32)>,
+    /// Le carte dell'avversario viste in tavola solo mentre si muovevano (scartate dalla lettura
+    /// perché a metà animazione): carta, sicurezza, presa. Servono se la giocata non si vede mai
+    /// ferma (il sito chiude la presa subito).
+    flights: Vec<(Card, f32, u8)>,
     /// Le carte della lettura prima (quale e dove) e la misura delle carte ferme.
     prev_views: Vec<(Card, [f32; 4])>,
     card_size: (f32, f32),
@@ -1987,6 +1991,20 @@ impl Assistant {
                 eprintln!("SCARTATA mano {:?} at {:?} misura {:?} attesa {:?} briscola {}", id(v).map(cards::short), v.at, size(v), hand_size, is_trump(v));
             }
         }
+        // La carta dell'avversario in movimento non si legge come giocata, ma si ricorda (letta
+        // intera e con sicurezza, fra quelle che può giocare): se la presa si chiude prima che si
+        // fermi, è la sua giocata.
+        if !switched_off("SENZA_CARTE_IN_VOLO") && self.pos.step() == Step::OppMove {
+            if let Some(v) = scene.opp_slot.as_ref().filter(|v| !keep_table(v) && !v.partial && !v.recovered_outline) {
+                if let Some((c, m)) = v.best(CardSet::FULL).filter(|&(c, m)| {
+                    m >= AUTO_MARGIN && self.pos.allowed().contains(c) && !self.pos.hand.contains(c) && Some(c) != trump
+                }) {
+                    let tricks = self.pos.tricks;
+                    self.vision.flights.retain(|f| f.2 == tricks);
+                    self.vision.flights.push((c, m, tricks));
+                }
+            }
+        }
         let mut out = Scene {
             manual_zones: scene.manual_zones,
             trump: scene.trump.clone().or(moved),
@@ -2915,16 +2933,30 @@ impl Assistant {
             // una carta nuova (la presa è chiusa), o se apriva lui ho già risposto con una mia
             // carta. Si chiede all'utente di scriverla, invece di restare fermi.
             // Prima si propone la carta intravista meglio in tavola (basta confermarla).
+            // (A mazzo finito non si pesca: la presa è chiusa anche quando la carta con cui ho
+            // aperto non si vede più in tavola.)
             if pos.step() != Step::OppMove
-                || !(sights.drew_after(&pos) || (pos.table.is_none() && sights.answered(&pos)))
+                || !(sights.drew_after(&pos) || (pos.table.is_none() && sights.answered(&pos))
+                    || (!switched_off("SENZA_CARTE_IN_VOLO") && sights.lead_gone(&pos)))
             {
                 return false;
             }
-            match sights
+            // Vista solo in volo: una carta sola, intera, che può aver giocato; messa da sola se
+            // letta con molta sicurezza, se no proposta.
+            let flown: Vec<(Card, f32)> = self.vision.flights.iter()
+                .filter(|f| f.2 == pos.tricks && pos.allowed().contains(f.0) && !pos.hand.contains(f.0)
+                    && !self.vision.doubts.contains(&(Step::OppMove, f.0)))
+                .map(|f| (f.0, f.1))
+                .collect();
+            let single = flown.first().filter(|f| flown.iter().all(|g| g.0 == f.0)).map(|f| {
+                (f.0, flown.iter().map(|g| g.1).fold(0.0f32, f32::max) >= 2.0 * AUTO_MARGIN)
+            });
+            match single.or_else(|| sights
                 .glimpsed_opp(&pos)
                 .filter(|&c| !self.vision.doubts.contains(&(Step::OppMove, c)))
+                .map(|c| (c, false)))
             {
-                Some(c) => (c, false),
+                Some(c) => c,
                 None => {
                     self.vision.waiting_reply = Some((pos.tricks, pos.table));
                     self.vision.status =
@@ -4663,6 +4695,14 @@ impl Sightings {
             let (t, h) = (&self.table[c as usize], &self.hand[c as usize]);
             self.on_table(c) && t.last >= h.last && t.last + 2 <= self.frame
         })
+    }
+
+    /// Ho aperto io, la mia carta si è vista in tavola e non si vede più da qualche lettura (senza
+    /// essere tornata in mano): la presa è chiusa.
+    fn lead_gone(&self, pos: &Position) -> bool {
+        let Some(t) = pos.table else { return false };
+        let (on, held) = (&self.table[t as usize], &self.hand[t as usize]);
+        on.count >= 1 && on.last + 2 <= self.frame && held.last <= on.last
     }
 
     /// Vista nelle ultime letture.

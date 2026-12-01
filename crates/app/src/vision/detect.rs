@@ -1137,7 +1137,17 @@ fn as_full(img: &Img, r: &RotRect) -> Option<Found> {
         let (border, ink) = traits(&f.view.img, f.view.vis);
         eprintln!("    scartata a {:.0},{:.0} {:.0}x{:.0}: veloce {:.2} punteggio {:.2} cornice {border:.2} disegno {ink:.2} tavolo dentro {:.2}", r.cx, r.cy, r.long(), r.short(), up.max(down), f.score, f.inside);
     }
-    f.accepted(ACCEPT).then(|| f.mark_alone())
+    if f.accepted(ACCEPT) {
+        return Some(f.mark_alone());
+    }
+    // Una carta storta (in volo verso il tavolo, girata a metà animazione) dentro un rettangolo
+    // dritto: la cornice sembra rotta ai lati, ma il resto somiglia. Si riprova girata e spostata.
+    if !off("SENZA_CARTA_STORTA") && f.score >= 0.7 && f.inside < 0.2 {
+        if let Some(g) = refine_pose_any(img, &f).filter(|g| g.accepted(ACCEPT)) {
+            return Some(g.mark_alone());
+        }
+    }
+    None
 }
 
 /// Fra le posizioni possibili di una carta di un mazzo sconosciuto (che non somiglia a nessuna

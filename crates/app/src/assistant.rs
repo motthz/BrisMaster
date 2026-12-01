@@ -7355,7 +7355,10 @@ mod tests {
                     }
                 }
             }
-            if !hands_off && allow_recovery && a.vision.inconsistent && a.vision.confirm.is_none() {
+            // (Anche quando l'app dice di non aver visto la carta dell'avversario e chiede di
+            // scriverla: l'utente la scrive.)
+            let asked = a.vision.status.starts_with("Non ho visto la carta giocata") && a.pos.step() == Step::OppMove;
+            if !hands_off && allow_recovery && (a.vision.inconsistent || asked) && a.vision.confirm.is_none() {
                 let step = a.pos.step();
                 let requested = match step {
                     Step::Draw(_) => {

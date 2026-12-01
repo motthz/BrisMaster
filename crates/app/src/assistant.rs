@@ -7423,7 +7423,12 @@ mod tests {
         // Carte giocate segnate (anche solo per un momento) al giocatore sbagliato.
         let wrong_owner: std::cell::RefCell<std::collections::BTreeSet<Card>> = Default::default();
         let flight = std::cell::Cell::new(0.0f32);
+        // (`BRIS_RISPOSTA_BREVE`: la presa non resta in tavola dopo la risposta dell'avversario.)
+        let skip_trick = std::cell::Cell::new(false);
         let mut look_at = |a: &mut Assistant, hand: &[Card], opp: Option<Card>, mine: Option<Card>, g: &Game, what: &str| -> Result<(), String> {
+            if skip_trick.get() && what.ends_with(" in tavola") {
+                return Ok(());
+            }
             let look = crate::vision::synth::Look { opp_flight: flight.get(), ..look };
             let trump = (g.deck_len > 0).then(|| &imgs[g.trump_card as usize]);
             let deal = Deal {
@@ -7556,7 +7561,19 @@ mod tests {
             // (Anche quando l'app dice di non aver visto la carta dell'avversario e chiede di
             // scriverla: l'utente la scrive.)
             let asked = a.vision.status.starts_with("Non ho visto la carta giocata") && a.pos.step() == Step::OppMove;
-            if !hands_off && allow_recovery && (a.vision.inconsistent || asked) && a.vision.confirm.is_none() {
+            if !hands_off && allow_recovery && asked && !a.vision.inconsistent && a.vision.confirm.is_none() {
+                let n = a.rec.events.iter().filter(|e| matches!(e, Event::Giocata { chi, .. } if *chi == record::who(OPP))).count();
+                if let Some(card) = true_plays.borrow()[OPP as usize].get(n).copied() {
+                    if !a.pos.allowed().contains(card) {
+                        return Err(format!("{what}: la carta richiesta per il recupero {} non è inseribile", cards::name(card)));
+                    }
+                    confirms += 1;
+                    println!("seed={seed}; intervento manuale: carta mancante richiesta per {:?}: {}", Step::OppMove, cards::name(card));
+                    assert!(a.enter(card));
+                    show(a, &scene);
+                }
+            }
+            if !hands_off && allow_recovery && a.vision.inconsistent && a.vision.confirm.is_none() {
                 let step = a.pos.step();
                 let requested = match step {
                     Step::Draw(_) => {
@@ -7636,12 +7653,9 @@ mod tests {
                 // ancora in volo, poi la presa sparisce.)
                 if turn == 1 && p == OPP && std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "volo") {
                     flight.set(0.15 + 0.35 * rng.gen::<f32>());
-                    let seen = look_at(&mut a, &hand, slots[1], slots[0], &g, &what);
-                    flight.set(0.0);
-                    seen?;
-                } else {
-                    look_at(&mut a, &hand, slots[1], slots[0], &g, &what)?;
                 }
+                look_at(&mut a, &hand, slots[1], slots[0], &g, &what)?;
+                flight.set(0.0);
                 if turn == 0 {
                     if let Err(error) = check(&a, &g, &what) {
                         if !allow_recovery { return Err(error); }
@@ -7652,12 +7666,10 @@ mod tests {
             // La presa resta in tavola un momento.
             // (`BRIS_RISPOSTA_BREVE`: la risposta dell'avversario si vede in una schermata sola,
             // poi la presa sparisce subito.)
-            let brief = std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "tutte" || v == "volo" || second == OPP);
-            if !brief {
-                look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n} in tavola"))?;
-            }
+            skip_trick.set(std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "tutte" || v == "volo" || second == OPP));
+            look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n} in tavola"))?;
             hand.extend(drawn);
-            if linger && !brief {
+            if linger {
                 look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n}, pescata con la presa in tavola"))?;
             }
             look_at(&mut a, &hand, None, None, &g, &format!("presa {n}, pescata"))?;

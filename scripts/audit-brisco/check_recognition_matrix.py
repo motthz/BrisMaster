@@ -2,7 +2,6 @@
 import argparse
 from pathlib import Path
 import re
-import sys
 
 from compare_appearance_games import read_rows
 from compare_session_games import compare_case, load_cases
@@ -42,9 +41,6 @@ def directories(root):
 
 
 def main():
-    # Su Windows la console non è UTF-8: le frecce nei messaggi interrompevano il controllo.
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)

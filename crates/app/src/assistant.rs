@@ -7184,7 +7184,9 @@ mod tests {
         let mut frame = 0;
         // Carte giocate segnate (anche solo per un momento) al giocatore sbagliato.
         let wrong_owner: std::cell::RefCell<std::collections::BTreeSet<Card>> = Default::default();
+        let flight = std::cell::Cell::new(0.0f32);
         let mut look_at = |a: &mut Assistant, hand: &[Card], opp: Option<Card>, mine: Option<Card>, g: &Game, what: &str| -> Result<(), String> {
+            let look = crate::vision::synth::Look { opp_flight: flight.get(), ..look };
             let trump = (g.deck_len > 0).then(|| &imgs[g.trump_card as usize]);
             let deal = Deal {
                 hand: hand.iter().map(|&c| &imgs[c as usize]).collect(),
@@ -7389,7 +7391,16 @@ mod tests {
                 drawn = g.hands[0].minus(before).iter().filter(|d| !hand.contains(d)).collect();
                 true_draws.borrow_mut().extend(drawn.iter().copied());
                 let what = format!("presa {n}, {} gioca {}", if p == ME { "io" } else { "lui" }, cards::name(c));
-                look_at(&mut a, &hand, slots[1], slots[0], &g, &what)?;
+                // (`BRIS_RISPOSTA_BREVE=volo`: la risposta dell'avversario si vede solo mentre arriva,
+                // ancora in volo, poi la presa sparisce.)
+                if turn == 1 && p == OPP && std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "volo") {
+                    flight.set(0.15 + 0.35 * rng.gen::<f32>());
+                    let seen = look_at(&mut a, &hand, slots[1], slots[0], &g, &what);
+                    flight.set(0.0);
+                    seen?;
+                } else {
+                    look_at(&mut a, &hand, slots[1], slots[0], &g, &what)?;
+                }
                 if turn == 0 {
                     if let Err(error) = check(&a, &g, &what) {
                         if !allow_recovery { return Err(error); }
@@ -7400,7 +7411,7 @@ mod tests {
             // La presa resta in tavola un momento.
             // (`BRIS_RISPOSTA_BREVE`: la risposta dell'avversario si vede in una schermata sola,
             // poi la presa sparisce subito.)
-            let brief = std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "tutte" || second == OPP);
+            let brief = std::env::var("BRIS_RISPOSTA_BREVE").is_ok_and(|v| v == "tutte" || v == "volo" || second == OPP);
             if !brief {
                 look_at(&mut a, &hand, slots[1], slots[0], &g, &format!("presa {n} in tavola"))?;
             }

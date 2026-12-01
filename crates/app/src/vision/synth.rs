@@ -64,6 +64,9 @@ pub struct Look {
     pub back: Option<[u8; 3]>,
     /// Carte senza bordo bianco: il disegno arriva fino al taglio (ritaglio della frazione).
     pub bleed: f32,
+    /// La carta dell'avversario ancora in volo verso il tavolo: quanto manca all'arrivo (0 ferma
+    /// al suo posto, 1 ancora alla sua mano), più piccola e un po' girata.
+    pub opp_flight: f32,
 }
 
 /// Disposizione delle carte giocate.
@@ -106,6 +109,7 @@ impl Default for Look {
             shadow: 0.0,
             back: None,
             bleed: 0.0,
+            opp_flight: 0.0,
         }
     }
 }
@@ -403,7 +407,11 @@ pub fn table(deal: &Deal, look: &Look) -> Img {
     }
     let (opp_at, mine_at) = play_positions(look);
     if let Some(c) = deal.opp {
-        draw_card(&mut img, c, look, opp_at.0[0], opp_at.0[1], h, opp_at.1);
+        // (In volo: fra la mano dell'avversario, in alto al centro, e il suo posto.)
+        let t = look.opp_flight.clamp(0.0, 1.0);
+        let (fx, fy) = (W as f32 / 2.0, h * 0.55 + 10.0);
+        let (cx, cy) = (opp_at.0[0] + t * (fx - opp_at.0[0]), opp_at.0[1] + t * (fy - opp_at.0[1]));
+        draw_card(&mut img, c, look, cx, cy, h * (1.0 - 0.25 * t), opp_at.1 + 18.0 * t);
     }
     if let Some(c) = deal.mine {
         draw_card(&mut img, c, look, mine_at.0[0], mine_at.0[1], h, mine_at.1);

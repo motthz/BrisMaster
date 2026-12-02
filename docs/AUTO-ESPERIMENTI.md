@@ -98,3 +98,49 @@ risposta ignota si ricostruisce a fine partita con `repair_missing_reply`.
   provare la deduzione dalle carte rimaste prima dell'ultima presa.
 - Allargare il banco a più semi e a lag di durata intermedia (2-3 fotogrammi) e fotogrammi fuori
   ordine.
+
+## Ciclo 4 — 2026-12-02 18:00 — consolidamento (priorità: carte perse per lag)
+
+**Ipotesi.** Il caso più grave rimasto nel banco dei lag è `ReplyAndDraw` con catture saltate:
+la seconda carta della presa e il tavolo vuoto con la pescata non arrivano mai, e la prima
+lettura dopo il lag mostra già l'apertura della presa dopo. Senza il tavolo vuoto nessuno dei
+tagli "presa dopo" del ciclo 3 scatta (si basano su una carta vista prima in mano).
+
+**Cosa ho provato.** Misura della 0.7.0.2 sul banco (semi 1 e 2): 367/400 partite intatte,
+15778/16000 giocate giuste, 83 sicure sbagliate; `ReplyAndDraw:0:Skipped` 23 partite rotte su 40.
+Tracciate `1:8` e `1:7` (`BRIS_LAG_ONLY=8:ReplyAndDraw:0:Skipped BRIS_LAG_TRACE=1`). Due casi:
+1. Apro io, lag, poi dalla mia parte c'è da sola la carta pescata (mai vista in mano) e la mia
+   apertura non c'è più. `opp_sight` conta una carta sola nella mia casella mai vista in mano come
+   dell'avversario già dopo una lettura (`SENZA_SOLA_MAI_IN_MANO`): diventava la risposta, sicura.
+   Correzione: `my_drawn_lead_seen` (interruttore `SENZA_LAG_PESCATA_MAI_VISTA`) dà la lettura da
+   cui si gioca la presa dopo; `next_opp_play` e `glimpsed_opp` tagliano le carte viste da lì in
+   poi, e `advance` riparte con `resync_from(scene, true)`, che già sa registrare "ho vinto, pescato
+   e aperto con la pescata" con la risposta ignota (ricostruita a fine partita).
+2. Apre l'avversario, lag, poi la sua carta non c'è più, in mano c'è la pescata e dalla mia parte
+   c'è un'altra mia carta. `next_my_play` la prendeva come risposta e la risposta vera finiva nella
+   presa dopo (due giocate scambiate). Correzione: `reply_hidden_by_lag` (interruttore
+   `SENZA_LAG_RISPOSTA_MIA`): con la lettura sicura della mano di adesso, due carte mancanti, una
+   pescata nuova, una delle due mancanti in tavola da sola dalla mia parte comparsa dopo la sparizione
+   dell'apertura avversaria e l'altra mai vista in tavola, la risposta è l'altra.
+
+**Risultato.**
+- Casi nuovi `lag_hides_reply_and_draw_and_i_open_with_a_card_never_seen_in_hand` (1:8) e
+  `lag_hides_my_reply_and_draw_and_i_open_with_another_card` (1:7): falliscono con gli interruttori
+  (comportamento 0.7.0.2), passano ora.
+- `ReplyAndDraw:0:Skipped`: storico giusto 17/40 → 25/40 (42,5% → 62,5%), giocate giuste
+  1446/1600 → 1475/1600.
+- Banco intero: storico giusto 367/400 → 375/400 (91,75% → 93,75%); partite intatte anche nel
+  consiglio 367 → 370; giocate giuste 15778 → 15807 (98,61% → 98,79%); sicure sbagliate 83 → 75.
+  Otto partite migliorano, nessuna peggiora. Cinque delle partite corrette restano "non intatte"
+  solo per un turno di consiglio vecchio, quello che cade dentro il lag (l'app non ha ricevuto
+  catture e non può saperlo).
+
+**Prossimi cicli (sempre sul lag).**
+- `ReplyAndDraw:0:Skipped` con l'avversario che vince e apre la presa dopo (seme 1, prese 4, 9, 11,
+  17): 36/40 giocate, 4 mancanti, carte uscite sbagliate. Si vede la sua apertura e in mano una
+  carta nuova: va registrata la presa con la risposta ignota e la sua apertura.
+- Seme 2, presa 8 (`Reply` e `ReplyAndDraw`, entrambi i modi): 18/40 giuste, 7 sicure sbagliate:
+  resta il caso con più danno per singola partita.
+- Turno di consiglio vecchio dentro un lag di catture saltate: valutare un avviso quando fra due
+  catture passa più di un secondo (il consiglio si mette in pausa finché lo schermo non torna).
+- Allargare il banco a più semi e a lag di 2-3 fotogrammi e fotogrammi fuori ordine.

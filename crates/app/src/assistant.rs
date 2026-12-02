@@ -3983,6 +3983,8 @@ impl Assistant {
     }
 
     pub fn side_ui(&mut self, ui: &mut egui::Ui, samples: &mut u32, compact: bool) {
+        // Nella Briscola il consiglio usa sempre e solo la precisione Massima.
+        *samples = crate::app::briscola_samples(*samples);
         let ctx = ui.ctx().clone();
         self.poll_vision(&ctx);
         // Un'analisi bloccata o indietro di troppo si riavvia da sola, tenendo la partita.
@@ -4244,15 +4246,10 @@ impl Assistant {
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Consiglio").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("precision")
-                    .selected_text(precision_label(*samples))
-                    .show_ui(ui, |ui| {
-                        for s in [1000, 3000, crate::app::ISMCTS_FROM] {
-                            ui.selectable_value(samples, s, precision_label(s));
-                        }
-                    })
-                    .response
-                    .on_hover_text("Quanto calcola il motore: Veloce e Normale simulano distribuzioni delle carte coperte, Massima usa la ricerca ad albero (la più forte, circa un decimo di secondo)");
+                ui.label(RichText::new(precision_label(*samples)).weak()).on_hover_text(format!(
+                    "Il consiglio usa sempre la precisione Massima: ricerca ad albero (ISMCTS) con {} iterazioni, la rete che deduce le carte avversarie e tutti i core del PC",
+                    *samples
+                ));
             });
         });
         if self.screen_is_behind() {
@@ -4395,11 +4392,7 @@ pub fn is_rank_prefix(keys: &str) -> bool {
 }
 
 fn precision_label(s: u32) -> String {
-    match s {
-        0..=1000 => format!("Veloce ({s} mondi)"),
-        s if s < crate::app::ISMCTS_FROM => format!("Normale ({s} mondi)"),
-        _ => format!("Massima (ISMCTS {s})"),
-    }
+    format!("Precisione Massima (ISMCTS {s})")
 }
 
 fn review_picker(ui: &mut egui::Ui, id: impl egui::AsIdSalt, card: &mut Card) {

@@ -19,6 +19,8 @@ pub mod zones;
 pub(crate) mod synth;
 #[cfg(test)]
 mod low_resolution_tests;
+#[cfg(test)]
+mod compression_tests;
 pub mod track;
 
 /// Immagine RGB.

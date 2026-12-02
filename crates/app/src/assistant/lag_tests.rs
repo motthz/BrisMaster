@@ -282,3 +282,32 @@ fn lag_hides_the_reply_and_i_open_with_the_card_i_drew() {
         assert_eq!(out.wrong_identified, 0);
     }
 }
+
+/// Seme 1, presa 8, catture saltate: apro io, poi il lag nasconde sia la risposta
+/// dell'avversario sia il tavolo vuoto con la pescata. La prima cosa che si rivede è la
+/// carta che ho appena pescato, già giocata da sola dalla mia parte del tavolo: non l'ho
+/// mai vista in mano. Prima diventava la risposta dell'avversario alla presa 8 (sicura, ma
+/// sbagliata) e lo storico slittava di una presa (35/40 giocate, punti sbagliati). Ora la
+/// presa 8 resta con la risposta ignota e la mia apertura della presa 9 è registrata giusta.
+#[test]
+fn lag_hides_reply_and_draw_and_i_open_with_a_card_never_seen_in_hand() {
+    let out = lag_game(1, Some(Lag { trick: 8, moment: Moment::ReplyAndDraw, visible: 0, mode: Mode::Skipped }));
+    assert_eq!(out.wrong_identified, 0, "{out:?}");
+    assert!(out.intact(), "{out:?}");
+}
+
+/// Seme 1, presa 7, catture saltate: apre l'avversario, il lag nasconde la mia risposta e la
+/// pescata, e quando lo schermo torna ho già aperto la presa 8 con un'altra carta che avevo in
+/// mano. Prima quella carta diventava la mia risposta della presa 7 e la risposta vera finiva
+/// nella presa 8 (due giocate scambiate, una sicura ma sbagliata, punti sbagliati). Ora la
+/// risposta è l'altra carta sparita dalla mano senza vedersi in tavola, l'unica possibile.
+/// (Resta un solo turno con il consiglio vecchio: quello che cade proprio dentro il lag, quando
+/// l'app non ha ricevuto nessuna cattura e non può sapere che la presa è già andata avanti.)
+#[test]
+fn lag_hides_my_reply_and_draw_and_i_open_with_another_card() {
+    let out = lag_game(1, Some(Lag { trick: 7, moment: Moment::ReplyAndDraw, visible: 0, mode: Mode::Skipped }));
+    assert_eq!(out.wrong_identified, 0, "{out:?}");
+    assert_eq!((out.correct, out.wrong, out.missing, out.tricks), (40, 0, 0, 20), "{out:?}");
+    assert!(out.points_ok && out.played_ok, "{out:?}");
+    assert!(out.wrong_advice <= 1, "{out:?}");
+}

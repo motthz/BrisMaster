@@ -2383,7 +2383,13 @@ impl Assistant {
             return false;
         }
         let exhausted = each < 3 && pos.deck_len > 0 && !trump_shown;
-        let unchanged_hand = new.is_empty() && missing.len() <= 1 && !exhausted;
+        // Dopo un lag la risposta alla mia apertura non si è vista, ho vinto la presa, ho pescato e
+        // ho già aperto la presa dopo con la carta pescata: la mano è uguale, ma la carta nuova in
+        // tavola dalla mia parte dice che una presa si è chiusa.
+        let led_with_draw = !switched_off("SENZA_LAG_APERTURA_PESCATA") && pos.step() == Step::OppMove
+            && pos.table.is_some() && pos.deck_len > 2 && pos.hand.len() == 2 && hand.len() == 2
+            && missing.is_empty() && new.is_empty() && drawn_and_played && scene.opp_slot.is_none() && !weak;
+        let unchanged_hand = new.is_empty() && missing.len() <= 1 && !exhausted && !led_with_draw;
         let endgame_reply = pos.deck_len == 0 && pos.step() == Step::OppMove && pos.table.is_some()
             && pos.tricks + 1 == 20u8.saturating_sub(each);
         if unchanged_hand && !endgame_reply {
@@ -2482,6 +2488,7 @@ impl Assistant {
         let one_draw = led && pos.deck_len > 2 && pos.hand.len() == 2 && hand.len() == 3
             && missing.is_empty() && new.len() == 1 && !mine_on_table && !weak && identified
             && self.vision.gap && !hand.contains(&t) && scene.my_slot.is_none();
+        let one_draw = one_draw || (led_with_draw && identified && self.vision.gap);
         let record_lead = done == 1 && pos.table.is_some() && (intact || new_opening || one_draw)
             && evidence.is_some() && before_lead.allowed().contains(t) && !before_lead.played.contains(t);
         if record_lead && led && pos.deck_len == 0 && !weak && (!unchanged_hand || new_opening) {
@@ -4871,12 +4878,31 @@ impl Sightings {
                 == Some((replacement, true))
     }
 
+    /// Da quale lettura una mia carta nuova (pescata dopo questa presa, mai fra quelle che so di
+    /// avere) è comparsa dalla mia parte del tavolo: da lì in poi si gioca già la presa dopo.
+    fn my_next_play_seen(&self, pos: &Position) -> Option<u64> {
+        (0..40u8)
+            .filter(|&c| {
+                Some(c) != pos.table && !pos.played.contains(c) && !pos.hand.contains(c)
+                    && self.hand[c as usize].count >= 1 && self.glimpsed(c)
+                    && self.hand[c as usize].first < self.table[c as usize].first
+                    && self.my_side[c as usize].count >= 1 && self.their_side[c as usize].count == 0
+            })
+            .map(|c| self.table[c as usize].first)
+            .min()
+    }
+
     fn glimpsed_opp(&self, pos: &Position) -> Option<Card> {
         let allowed = pos.allowed();
         let cut = self.draw_seen(pos);
+        // Dopo un lag la risposta può non essersi vista mai: la carta che l'avversario gioca
+        // nella presa dopo, comparsa quando la mia apertura successiva era già in tavola, non è
+        // quella risposta e non va proposta (accettata da sola, sposterebbe tutto lo storico).
+        let next = (!switched_off("SENZA_LAG_PRESA_DOPO")).then(|| self.my_next_play_seen(pos)).flatten();
         (0..40u8)
             .filter(|&c| allowed.contains(c) && !self.in_hand(c) && !pos.hand.contains(c))
             .filter(|&c| cut.is_none_or(|f| self.opp_sight(c).first < f))
+            .filter(|&c| next.is_none_or(|f| self.opp_sight(c).first < f))
             .filter(|&c| {
                 self.opp_sight(c).count >= 1
                     && self.frame.saturating_sub(self.opp_sight(c).last) <= 20
@@ -5169,19 +5195,7 @@ impl Sightings {
         // Una mia carta nuova (vista in mano, non fra quelle che so di avere) già comparsa in tavola:
         // la presa in corso è finita e io gioco già nella dopo; una carta dell'avversario vista da
         // lì in poi non è la sua risposta di questa presa (che non si è vista).
-        let my_next = (!switched_off("SENZA_PRESA_DOPO"))
-            .then(|| {
-                (0..40u8)
-                    .filter(|&c| {
-                        Some(c) != pos.table && !pos.played.contains(c) && !pos.hand.contains(c)
-                            && self.hand[c as usize].count >= 1 && self.glimpsed(c)
-                            && self.hand[c as usize].first < self.table[c as usize].first
-                            && self.my_side[c as usize].count >= 1 && self.their_side[c as usize].count == 0
-                    })
-                    .map(|c| self.table[c as usize].first)
-                    .min()
-            })
-            .flatten();
+        let my_next = (!switched_off("SENZA_PRESA_DOPO")).then(|| self.my_next_play_seen(pos)).flatten();
         // A mazzo finito anche una carta già in mano può aprire la presa dopo.
         // La separazione richiede un tavolo vuoto dopo la nostra apertura.
         let after_clear = pos.table.filter(|_| pos.deck_len == 0 && pos.leader == ME)
@@ -5228,6 +5242,7 @@ impl Sightings {
 /// Una stessa mano può risultare da prese diverse. Le letture in ordine di tempo
 /// restringono la ricerca; due storici ancora compatibili restano un'incertezza.
 struct CatchUpSearch<'a> {
+    start: Position,
     hand: CardSet,
     table: Option<Card>,
     sights: &'a Sightings,
@@ -5239,6 +5254,7 @@ struct CatchUpSearch<'a> {
 impl<'a> CatchUpSearch<'a> {
     fn solve(pos: Position, hand: CardSet, table: Option<Card>, sights: &'a Sightings) -> Option<Vec<Card>> {
         let mut search = Self {
+            start: pos,
             hand,
             table,
             sights,
@@ -5247,6 +5263,23 @@ impl<'a> CatchUpSearch<'a> {
             solution: None,
         };
         if search.visit(pos, &mut Vec::new(), 0) { search.solution } else { None }
+    }
+
+    /// Una carta nuova vista con sicurezza in mano mia e poi dalla mia parte del tavolo l'ho
+    /// giocata io: un recupero che non la mette né in mano né fra le uscite salta una presa
+    /// (dopo un lag, la risposta della presa dopo presa per quella non vista).
+    fn leaves_my_play_unexplained(&self, end: &Position) -> bool {
+        if switched_off("SENZA_LAG_CARTA_ORFANA") {
+            return false;
+        }
+        let s = self.sights;
+        (0..40u8).any(|c| {
+            let i = c as usize;
+            !self.start.hand.contains(c) && !self.start.played.contains(c) && self.start.table != Some(c)
+                && !end.hand.contains(c) && !end.played.contains(c) && end.table != Some(c)
+                && s.in_hand(c) && s.my_side[i].count >= 1 && s.their_side[i].count == 0
+                && s.hand[i].first < s.my_side[i].first
+        })
     }
 
     /// Falso se la ricerca è ambigua o raggiunge il limite prima di verificarne l'unicità.
@@ -5259,6 +5292,9 @@ impl<'a> CatchUpSearch<'a> {
         };
         if reached {
             if moves.is_empty() {
+                return true;
+            }
+            if self.leaves_my_play_unexplained(&pos) {
                 return true;
             }
             let mut sequence = moves.clone();
@@ -5324,6 +5360,9 @@ impl<'a> CatchUpSearch<'a> {
 
 #[cfg(test)]
 mod session_replay;
+
+#[cfg(test)]
+mod lag_tests;
 
 #[cfg(test)]
 mod tests {

@@ -3027,6 +3027,15 @@ impl Assistant {
             if pos.step() == Step::OppMove && sights.my_drawn_lead_seen(&pos).is_some() {
                 return self.resync_from(scene, true);
             }
+            // Ho aperto io, la mia carta non si vede più, in mano c'è la pescata e l'avversario,
+            // che ha vinto la presa, ha già aperto quella dopo: la risposta non si vedrà mai. Si
+            // riparte da quello che si vede invece di chiederla (ricostruita a fine partita).
+            if pos.step() == Step::OppMove && sights.opp_lead_after_lag_seen(&pos).is_some()
+                && self.resync_from(scene, true)
+            {
+                return true;
+            }
+            let sights = &self.vision.sightings;
             if pos.step() != Step::OppMove
                 || !(sights.drew_after(&pos) || (pos.table.is_none() && sights.answered(&pos))
                     || (!switched_off("SENZA_PRESA_CHIUSA_SENZA_PESCATA") && sights.lead_gone(&pos)))
@@ -4914,6 +4923,40 @@ impl Sightings {
                     && self.table[c as usize].first > gone.last
             })
             .map(|c| self.table[c as usize].first)
+            .min()
+    }
+
+    /// Dopo un lag che ha nascosto la risposta e la pescata: ho aperto io, la mia carta non si
+    /// vede più in tavola, in mano c'è una carta nuova comparsa dopo (la pescata) e dalla parte
+    /// dell'avversario c'è da sola una carta comparsa anche lei dopo: l'avversario ha vinto la
+    /// presa e ha già aperto quella dopo. Da quale lettura si vede la sua apertura.
+    fn opp_lead_after_lag_seen(&self, pos: &Position) -> Option<u64> {
+        if switched_off("SENZA_LAG_APERTURA_AVVERSARIA") || pos.leader != ME || pos.deck_len <= 2 {
+            return None;
+        }
+        let lead = pos.table?;
+        let gone = self.table[lead as usize];
+        if gone.count == 0 || self.hand[lead as usize].last > gone.last || gone.last + 2 > self.frame {
+            return None;
+        }
+        let drawn = (0..40u8).any(|c| {
+            c != lead && !pos.played.contains(c) && !pos.hand.contains(c) && Some(c) != pos.trump_card
+                && self.in_hand(c) && self.recent(&self.hand[c as usize])
+                && self.hand[c as usize].first > gone.last && self.table[c as usize].count == 0
+        });
+        if !drawn {
+            return None;
+        }
+        let allowed = pos.allowed();
+        (0..40u8)
+            .filter(|&c| {
+                allowed.contains(c) && !pos.hand.contains(c) && self.hand[c as usize].count == 0
+                    && self.their_side[c as usize].count >= 1 && self.my_side[c as usize].count == 0
+                    && self.their_side[c as usize].margin >= AUTO_MARGIN
+                    && self.their_side[c as usize].first > gone.last
+                    && self.recent(&self.their_side[c as usize])
+            })
+            .map(|c| self.their_side[c as usize].first)
             .min()
     }
 

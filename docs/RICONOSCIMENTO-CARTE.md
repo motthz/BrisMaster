@@ -463,6 +463,7 @@ much it is worth:
 | `SENZA_ALLINEA_SIMILI`, `SENZA_SEMI_CONTATI` | a pip card that also looks like another of the same suit (7 and 5, 5 and 4...) is aligned to each candidate before choosing; with almost equal candidates the counted pips decide |
 | `SENZA_CARTA_STORTA` | a tilted card inside an upright rectangle (in flight), rejected only for its frame, is read again turned |
 | `SENZA_CARTE_IN_VOLO` | an opponent card seen only while moving is kept for the trick in progress and used if the trick closes; with the deck finished the trick is closed when my lead leaves the table |
+| `SENZA_TAVOLA_SICURA` | with three or more upright shapes on the table, my card is the lowest one recognised well (similarity ≥ 0.85), not a card-sized site box with a big number below it |
 
 Other variables:
 
@@ -472,6 +473,7 @@ Other variables:
 - `ZOOM=f` (benchmarks `partite_registrate` and `prima_lettura`): the recorded screenshots as the site would give them zoomed by `f`; `INGRANDISCI=f` enlarges them again by `f` before reading.
 - Benchmark `carte_simili`: every card of the app's decks on the table (both sides) and in hand, on eight tables (small, tiny, low resolution, blurred, borderless, tilted, wood); counts confident misreads and swapped pairs. `STILE=n`, `ASPETTO=name` restrict it, `SALVA=dir` saves the screens.
 - `BRIS_RISPOSTA_BREVE=1` (game benchmarks): the opponent's answer is seen in one screen only, then the trick disappears; `=volo` shows it only while still flying to the table (smaller, turned, near the opponent's hand).
+- Benchmark `banco_compressione_zoom` (vision/compression_tests.rs): the screen re-encoded as JPEG (quality 85, 60, 35, 15) and zoomed like a browser (80% to 150%) on three tables; `COMPRESSIONE=name`, `ASPETTO=name`, `VERBOSO=1`, `SALVA=dir`.
 - Benchmark `siti_possibili`: plays games with the app's decks (or with `MAZZI=dir` and `SITI_MAZZI=name,...`, decks that are not in the app) on twelve site looks (`base`, `alone`, `ombre`, `dorsi-blu`, `tavolo-chiaro`, `tavolo-scuro`, `arrotondate`, `senza-bordo`, `mano-scurita`, `legno-piccole`, `app-mobile`, `tutto`). `SITO=name` runs one look, `SITI_SEMI=n` the number of games for each. Test decks from outside the app stay local: they are never committed or shipped.
 - `WARP_MEDIA`, `WARP_CUBICA`, `WARP_NITIDA=amount`: straightening the card with several samples per pixel, bicubic, or sharpened. Measured in 0.6.19 and kept switched off: no gain.
 - Experiments kept switched off (results in `docs/SPERIMENTAZIONE-RICONOSCIMENTO.md`):

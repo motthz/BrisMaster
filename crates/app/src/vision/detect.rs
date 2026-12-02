@@ -3378,9 +3378,20 @@ fn assign_briscola(img: &Img, mut a: Analysis) -> Scene {
                 scene.my_slot = Some(one.view.clone());
             }
         }
-        [top, .., low] => {
+        [top, rest @ ..] => {
+            // Con tre o più candidate, la più bassa può essere un riquadro del sito della misura di
+            // una carta (un numero grande, un pulsante) messo più in basso della mia carta e
+            // somigliante appena a una carta. Se fra le altre c'è una carta riconosciuta bene, la
+            // mia è la più bassa di queste; altrimenti la più bassa come prima.
+            let low = rest.last().copied().unwrap();
+            let sure = |f: &&&Found| f.score >= 0.85;
+            let mine = if rest.len() >= 2 && std::env::var_os("SENZA_TAVOLA_SICURA").is_none() {
+                rest.iter().rev().find(sure).copied().unwrap_or(low)
+            } else {
+                low
+            };
             scene.opp_slot = Some(top.view.clone());
-            scene.my_slot = Some(low.view.clone());
+            scene.my_slot = Some(mine.view.clone());
         }
     }
     let reliable_hand = (2..=3).contains(&hand.len())

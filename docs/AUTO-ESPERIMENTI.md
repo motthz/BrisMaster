@@ -44,3 +44,39 @@ carte da 110 px con le scritte del sito), due stili, quattro tavolate da sei car
   (motion blur orizzontale), che il banco non genera ancora.
 - Il banco di compressione può diventare una griglia più fine sulle carte piccole (80-100 px),
   dove il JPEG a 35 cambia gli esiti.
+
+## Ciclo 2 — 2026-12-02 06:00 — consolidamento (nessuna release)
+
+La PR del ciclo 1 (#98) è stata unita e la **0.7.0.1** è pubblicata.
+
+**Ipotesi.** Il riquadro col numero grande che ingannava la mia giocata (ciclo 1) può ingannare
+anche la carta dell'avversario, in specchio: messo sopra la sua carta, fra i dorsi e il tavolo, o
+accanto alle carte giocate. In subordine: carte ancora più piccole (70-100 px) con JPEG, e la
+carta dell'avversario in volo con sfocatura di movimento (idee del ciclo 1).
+
+**Cosa ho provato.** Nuovo file `vision/riquadri_tests.rs` con tre banchi ignorati (solo
+aggiunte, nessun test esistente toccato):
+- `banco_riquadri`: il riquadro "7" di `testdata/scritte/badge.png` ridimensionato all'altezza
+  delle carte, in quattro posti (sopra l'avversario, sopra a sinistra, accanto all'avversario,
+  accanto alla mia), tre tavoli (panno, legno, carte da 110 px), due stili, quattro tavolate.
+  Variabili `POSTO=nome`, `VERBOSO=1`, `SALVA=dir`.
+- `banco_carte_piccole`: carte da 100, 90, 80, 70 px, con e senza scritte, originale o JPEG 60/35.
+- `banco_volo_sfocato`: carta dell'avversario ferma o in volo (0, 0,2, 0,4) con una scia di
+  movimento di 0, 4, 8, 14 px nella direzione del volo.
+
+**Risultato.** Nessun caso che oggi fallisce, quindi nessuna PR e nessuna release.
+- Riquadri: 192/192 carte giocate giuste e sicure nei tre posti realistici; 0 letture sicure
+  sbagliate. (Un primo posto "sotto la mia carta" con carte da 160 px finiva sopra la mano: scena
+  irrealistica, sostituito con "accanto alla mia"). La regola del ciclo 1 basta anche in specchio,
+  perché la carta più alta in tavola è quasi sempre quella dell'avversario vera.
+- Carte piccole: 1151/1152 giuste e sicure, 1 incerta (90 px, JPEG 35), 0 sbagliate, 0 perse.
+- Volo sfocato: 575/576 giuste e sicure, 1 carta persa (carte da 110 px, scia di 14 px, carta
+  ferma: il rettangolo sfocato copre anche il bordo della mia carta), 0 sbagliate.
+- Banchi conservati sul ramo `esplora/riquadri-volo-sfocato`.
+
+**Prossimi cicli.**
+- Esplorazione: mazzi regionali non napoletani (piacentine, siciliane, trevisane), che oggi il
+  banco non disegna; sono il rischio più grande rimasto, perché compressione, zoom, carte piccole
+  e movimento non fanno più sbagliare.
+- Guardare la carta persa con scia di 14 px su carte da 110 px: se è la mia carta coperta in parte
+  dalla scia dell'altra, è un caso "carte sovrapposte in movimento" da trasformare in prova.

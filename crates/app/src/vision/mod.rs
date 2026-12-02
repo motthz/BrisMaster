@@ -21,6 +21,8 @@ pub(crate) mod synth;
 mod low_resolution_tests;
 #[cfg(test)]
 mod compression_tests;
+#[cfg(test)]
+mod riquadri_tests;
 pub mod track;
 
 /// Immagine RGB.

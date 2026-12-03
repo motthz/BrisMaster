@@ -226,3 +226,48 @@ mano era stata vista almeno tre volte con sicurezza.
 - Seme 1, presa 1 `Lead:0`: 40/40 giocate ma punti sbagliati e 16 turni di consiglio sbagliati
   (chi apre la partita dedotto male?).
 - Presa 18-19 a mazzo finito (tutti i semi): 2-3 giocate sbagliate, spesso una sicura.
+
+## Ciclo 7 — 2026-12-03 12:00 — consolidamento (priorità: carte perse per lag)
+
+**Ipotesi.** I due casi più dannosi indicati dal ciclo 6: seme 2, prese 4 e 7,
+`ReplyAndDraw:0:Skipped` (8/40 e 13/40 giocate giuste, 26 e 21 sicure ma sbagliate). In entrambi
+apre l'avversario e il lag nasconde la mia risposta e la pescata.
+
+**Cosa ho provato.** Misura della 0.7.0.5 sui semi 1-4: 763/800 intatte, 31883/32000 giocate
+giuste, 59 sicure sbagliate (uguale al ciclo 6). Tracciati i due casi con `BRIS_LAG_TRACE=1
+DEBUG_PASSI=1` (e un'aggiunta temporanea che stampava mano, tavolo e i rilevatori a ogni passo):
+1. Presa 4: vinco io, pesco 26 e apro subito la presa 5 con 26. Allo schermo di dopo: l'apertura
+   avversaria è sparita, dalla mano manca solo la risposta (10, mai vista in tavola) e dalla mia
+   parte c'è 26, mai vista in mano. Nessun rilevatore copriva il caso (`reply_hidden_by_lag` vuole
+   due carte mancanti e una pescata in mano): l'app restava in `MyMove`, poi ripartiva dallo
+   storico perdendo una presa. Correzione: `reply_before_drawn_lead` (interruttore
+   `SENZA_LAG_RISPOSTA_E_PESCATA_GIOCATA`), chiamato da `next_my_play`: lettura sicura della mano
+   di adesso uguale alla mano meno una carta, quella carta vista in mano almeno tre volte e mai in
+   tavola, con quella carta la presa è mia (`cards::beats`), e dalla mia parte c'è, sicura e
+   comparsa dopo la sparizione dell'apertura, una carta mai vista in mano. La risposta è la carta
+   mancante; poi la ripresa già esistente registra pescata e apertura.
+2. Presa 7: vince l'avversario, pesco 38 (cavallo di bastoni) al posto della risposta 31 (due di
+   bastoni) e lui apre la presa 8. `check_hand` vedeva una carta nuova sicura e una mancante mai
+   vista in tavola e "correggeva" la pescata 31 → 38: la risposta diventava 38 e tutto slittava.
+   La guardia "presa chiusa" di `check_hand` valeva solo con il tavolo vuoto. Correzione
+   (interruttore `SENZA_LAG_APERTURA_DOPO_RISPOSTA`): apriva l'avversario, la sua carta vista in
+   tavola non c'è più, dalla mia parte non c'è niente e dalla sua c'è una carta sicura diversa,
+   non mia e non uscita: la presa è chiusa, la mano non si corregge. Poi `played_from_hand` trova
+   la risposta come già faceva dal ciclo 6.
+
+**Risultato.**
+- Casi nuovi `lag_hides_my_reply_and_draw_and_i_open_with_the_card_i_drew` (2:4) e
+  `lag_hides_my_reply_and_draw_and_the_opponent_opens_with_a_new_card` (2:7): falliscono con gli
+  interruttori (8/40 e 13/40), passano ora (40/40, punti e carte uscite giusti; 2:4 tiene un solo
+  turno di consiglio vecchio, quello dentro il lag).
+- Semi 1-4: giocate giuste 31883 → 31945 su 32000 (99,63% → 99,83%); sicure sbagliate 59 → 12;
+  intatte 763 → 765 su 800 (95,4% → 95,6%). Migliorano 2:4, 2:7 e anche 2:16 `ReplyAndDraw`
+  (37/40 → intatta). Nessuna partita peggiora.
+
+**Prossimi cicli (sempre sul lag).**
+- Restano 35 partite non intatte su 800, quasi tutte con 37-39 giocate giuste: le più frequenti
+  sono a mazzo finito (prese 18-20) e il seme 1 presa 9 `ReplyAndDraw` (37/40). Prossimo
+  consolidamento: deduzione dalle carte rimaste a mazzo finito.
+- Turno di consiglio vecchio dentro un lag di catture saltate (2:4 e altri): avviso o pausa del
+  consiglio quando fra due catture passa più di un secondo.
+- Esplorazione: lag di 2-3 prese consecutive e fotogrammi fuori ordine, che il banco non copre.

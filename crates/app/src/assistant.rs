@@ -3134,6 +3134,19 @@ impl Assistant {
         if self.pos.table.is_some() && scene.opp_slot.is_none() && scene.my_slot.is_none() {
             return;
         }
+        // Lo stesso se apriva l'avversario, la sua carta (vista in tavola) non c'è più e dalla sua
+        // parte c'è già un'altra carta: un lag ha nascosto la mia risposta e la pescata, lui ha
+        // vinto e ha aperto la presa dopo. La carta nuova in mano è la pescata, non una lettura
+        // sbagliata della carta che ho giocato (anche se le somiglia ed è nello stesso posto).
+        if !switched_off("SENZA_LAG_APERTURA_DOPO_RISPOSTA") && self.pos.leader == OPP && scene.my_slot.is_none() {
+            if let (Some(lead), Some(other)) = (self.pos.table, scene.opp_slot.as_ref()) {
+                let seen = self.vision.sightings.table.get(lead as usize).is_some_and(|t| t.count > 0);
+                let shown = other.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0);
+                if seen && shown.is_some_and(|c| c != lead && !self.pos.hand.contains(c) && !self.pos.played.contains(c)) {
+                    return;
+                }
+            }
+        }
         // Al mio turno una carta sparita dalla mano e una nuova al suo posto sono una giocata e la
         // pescata che la segue (il sito ha chiuso la presa in un attimo), non una pescata letta male.
         let pending = match self.pos.step() {
@@ -5154,7 +5167,7 @@ impl Sightings {
     /// La mia prossima giocata: una mia carta vista in tavola, o sparita dalla mano mentre al suo
     /// posto è arrivata la pescata (o, a mazzo finito, la mano si è accorciata).
     fn next_my_play(&self, pos: &Position, scene: &Scene) -> Option<(Card, bool)> {
-        if let Some(c) = self.reply_hidden_by_lag(pos, scene) {
+        if let Some(c) = self.reply_hidden_by_lag(pos, scene).or_else(|| self.reply_before_drawn_lead(pos, scene)) {
             return Some((c, true));
         }
         if let Some(c) = pos
@@ -5235,6 +5248,44 @@ impl Sightings {
             (false, true) if unseen(*x) => Some(*x),
             _ => None,
         }
+    }
+
+    /// Apriva l'avversario e un lag ha nascosto la mia risposta e la pescata: ho vinto la presa,
+    /// ho pescato e ho aperto subito la presa dopo con la carta appena pescata. Quando lo schermo
+    /// torna la sua carta non c'è più, dalla mano manca una carta sola (mai vista in tavola) e
+    /// dalla mia parte, da sola, c'è una carta che non ho mai visto in mano, comparsa dopo la
+    /// sparizione della sua apertura. La risposta è l'unica carta sparita dalla mano, se con
+    /// quella la presa è mia (altrimenti aprirebbe lui e la lettura non torna).
+    fn reply_before_drawn_lead(&self, pos: &Position, scene: &Scene) -> Option<Card> {
+        if switched_off("SENZA_LAG_RISPOSTA_E_PESCATA_GIOCATA") || pos.leader != OPP || pos.deck_len <= 2
+            || scene.opp_slot.is_some() || scene.my_slot.is_none()
+        {
+            return None;
+        }
+        let lead = pos.table?;
+        let trump = pos.trump_card?;
+        let Some((fb, b)) = self.full_hands.last() else { return None };
+        if *fb != self.frame || b.len() + 1 != pos.hand.len() as usize || b.len() != scene.hand.len()
+            || b.iter().any(|c| !pos.hand.contains(*c))
+        {
+            return None;
+        }
+        let missing: Vec<Card> = pos.hand.iter().filter(|c| !b.contains(c)).collect();
+        let [reply] = missing.as_slice() else { return None };
+        let gone = self.table[lead as usize];
+        let (r, h) = (&self.table[*reply as usize], &self.hand[*reply as usize]);
+        if gone.count == 0 || gone.last >= self.frame || r.count > 0 || h.count < 3 || h.margin < AUTO_MARGIN {
+            return None;
+        }
+        if !cards::beats(*reply, lead, cards::suit(trump)) {
+            return None;
+        }
+        let opening = scene.my_slot.as_ref().and_then(|v| v.best(CardSet::FULL)).filter(|b| b.1 >= AUTO_MARGIN)?.0;
+        let (t, mine) = (&self.table[opening as usize], &self.my_side[opening as usize]);
+        let fresh = opening != lead && opening != trump && !pos.played.contains(opening) && !pos.hand.contains(opening)
+            && self.hand[opening as usize].count == 0 && self.their_side[opening as usize].count == 0
+            && mine.last == self.frame && mine.margin >= AUTO_MARGIN && t.first > gone.last;
+        fresh.then_some(*reply)
     }
 
     /// La mia giocata non si è vista, ma la partita è andata avanti (in mano ho già una carta

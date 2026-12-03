@@ -271,3 +271,54 @@ DEBUG_PASSI=1` (e un'aggiunta temporanea che stampava mano, tavolo e i rilevator
 - Turno di consiglio vecchio dentro un lag di catture saltate (2:4 e altri): avviso o pausa del
   consiglio quando fra due catture passa più di un secondo.
 - Esplorazione: lag di 2-3 prese consecutive e fotogrammi fuori ordine, che il banco non copre.
+
+## Ciclo 8 — 2026-12-03 18:00 — esplorazione (partite di fila: rivincita e abbandono)
+
+**Perché questo tema.** Gli ultimi cinque cicli erano tutti sul lag; la priorità attuale chiede di
+alternare. Nessun banco misurava cosa succede quando sul sito si gioca una partita dopo l'altra
+senza toccare l'app, che è il modo normale di giocare.
+
+**Banco nuovo.** `banco_rivincita` (`assistant/rematch_tests.rs`, ignorato): partita A finita del
+tutto (con o senza schermo vuoto dopo), abbandonata dopo ogni presa 0-19 o con l'apertura della
+presa 1-20 in tavola, poi partita B completa; ogni stato resta quattro catture da 400 ms, quindi
+il tavolo vuoto della distribuzione nuova dura 1,6 s se apre l'avversario. Si misura solo la B
+(giocate, punti, carte uscite, consiglio). Variabili `BRIS_RIVINCITA_SEEDS`, `BRIS_RIVINCITA_ONLY`,
+`BRIS_RIVINCITA_TRACE`, `BRIS_RIVINCITA_TUTTI`.
+
+**Misura della 0.7.0.6 (semi 1-4, 168 coppie).** Partite B intatte 16/168 (9,5%), giocate giuste
+925/6720 (13,8%), 1400 sicure ma sbagliate. Le partite finite del tutto vanno bene (il passo
+`Over` fa ripartire subito); quasi tutte le partite abbandonate rovinano la B per intero.
+
+**Cause trovate (tracciato `BRIS_RIVINCITA_TRACE=1`).**
+1. `new_deal` chiede sei scatti (circa 2,1 s) di letture uguali con il tavolo vuoto: se
+   l'avversario apre prima, il contatore si azzera e la partita nuova non si riconosce più. Resta
+   solo `check_mismatch`, che dice "premi Nuova partita".
+2. La briscola nuova letta con margine 2,79 (sicura, ma sotto il "molto sicura" 2,8 che serve a
+   `other_trump`) non contava come briscola diversa.
+3. Se la mano nuova contiene la briscola della partita vecchia, `fix_layout` la considera una carta
+   impossibile in mano (briscola ancora sotto il mazzo) e butta tutta la lettura tenendo solo la
+   "briscola": la mano nuova non si vede mai.
+4. Se la mano nuova ha una carta in comune con la mano vecchia (circa una volta su cinque),
+   `new_hand` è falso.
+
+**Correzione (interruttore `SENZA_RIVINCITA_RAPIDA`).** `looks_like_new_deal`: tavolo vuoto,
+briscola letta con sicurezza e diversa da quella della partita, tre carte in mano sicure, diverse
+fra loro e dalla briscola, almeno due non mie (fra due tavoli vuoti di una stessa partita la mano
+cambia di una sola carta). Allora `new_deal` ricomincia dopo due scatti invece di sei, e
+`fix_layout` non scarta la lettura per la briscola vecchia in mano.
+
+**Risultato.**
+- Casi nuovi `abandoned_game_then_new_deal_starts_a_new_game` (seme 1, abbandono dopo la presa 1
+  e con l'apertura della presa 5 in tavola): falliscono con l'interruttore, passano ora.
+  `finished_game_then_rematch_stays_intact` fissa il caso che andava già.
+- Semi 1-4: partite B intatte 16/168 → 166/168 (9,5% → 98,8%); giocate giuste 925 → 6677 su
+  6720 (13,8% → 99,4%); sicure sbagliate 1400 → 23. Nessuna partita peggiora.
+- Test del workspace verdi su Linux (179 + gli altri crate).
+
+**Prossimi cicli (temi vari).**
+- Rivincita, casi rimasti: seme 3 `MidTrick(19)` (abbandono a mazzo finito con un'apertura in
+  tavola: 0/40) e seme 4 `AfterTrick(0)` (abbandono prima della prima giocata: 37/40, tre giocate
+  sbagliate). Allargare il banco: distribuzione nuova vista per una o due catture sole, schermata
+  di fine partita con le carte ancora in tavola, finestra coperta durante il cambio.
+- Lag (non prima del prossimo ciclo): lag a mazzo finito (prese 18-20) e seme 1 presa 9.
+- Falsi positivi: elementi del sito presi per carte durante l'animazione della distribuzione.

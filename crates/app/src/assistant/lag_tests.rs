@@ -340,3 +340,37 @@ fn lag_hides_my_reply_and_the_draw_looks_like_the_card_i_played() {
         assert!(out.intact(), "{moment:?} {mode:?}: {out:?}");
     }
 }
+
+/// Seme 2, presa 4, catture saltate: apre l'avversario, il lag nasconde la mia risposta e il
+/// tavolo vuoto con la pescata; vinco la presa, pesco e apro subito la presa 5 con la carta
+/// appena pescata. Quando lo schermo torna la sua apertura non c'è più, in mano mancano solo la
+/// carta della risposta (mai vista in tavola) e dalla mia parte, da sola, c'è una carta che non
+/// ho mai visto in mano. Prima l'app restava ad aspettare la risposta, poi ripartiva dallo
+/// storico sbagliando una presa: da lì in poi quasi tutte le giocate erano sbagliate (8/40,
+/// ventisei sicure ma sbagliate). Ora la risposta è l'unica carta sparita dalla mano, la carta
+/// nuova in tavola apre la presa 5 e la partita resta intatta.
+#[test]
+fn lag_hides_my_reply_and_draw_and_i_open_with_the_card_i_drew() {
+    let out = lag_game(2, Some(Lag { trick: 4, moment: Moment::ReplyAndDraw, visible: 0, mode: Mode::Skipped }));
+    assert_eq!(out.wrong_identified, 0, "{out:?}");
+    assert_eq!((out.correct, out.wrong, out.missing, out.tricks), (40, 0, 0, 20), "{out:?}");
+    assert!(out.points_ok && out.played_ok, "{out:?}");
+    assert!(out.wrong_advice <= 1, "{out:?}");
+}
+
+/// Seme 2, presa 7, catture saltate: apre l'avversario, il lag nasconde la mia risposta e il
+/// tavolo vuoto con la pescata; l'avversario vince e, quando lo schermo torna, ha già aperto la
+/// presa 8. In mano la pescata (dello stesso seme della mia risposta) ha preso il posto della
+/// carta giocata. Prima la mano si "correggeva" come se la pescata fosse la carta giocata letta
+/// male: la risposta diventava la pescata, l'apertura dell'avversario finiva nella presa sbagliata
+/// e da lì in poi quasi tutto lo storico era sbagliato (13/40, ventuno sicure ma sbagliate). Ora
+/// la carta nuova dalla sua parte dice che la presa è chiusa: la risposta è l'unica carta sparita
+/// dalla mano e la partita resta intatta.
+#[test]
+fn lag_hides_my_reply_and_draw_and_the_opponent_opens_with_a_new_card() {
+    let out = lag_game(2, Some(Lag { trick: 7, moment: Moment::ReplyAndDraw, visible: 0, mode: Mode::Skipped }));
+    assert_eq!(out.wrong_identified, 0, "{out:?}");
+    assert_eq!((out.correct, out.wrong, out.missing, out.tricks), (40, 0, 0, 20), "{out:?}");
+    assert!(out.points_ok && out.played_ok, "{out:?}");
+    assert!(out.wrong_advice <= 1, "{out:?}");
+}

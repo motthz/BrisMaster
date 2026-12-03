@@ -31,6 +31,13 @@ pub(crate) fn engine_cfg(samples: u32) -> EngineConfig {
     cfg
 }
 
+/// Precisione dei consigli della Briscola: sempre e solo Massima. Chi aveva salvato Veloce
+/// (1000) o Normale (3000) nelle impostazioni passa comunque all'ISMCTS potenziato con
+/// `ISMCTS_FROM` iterazioni; un valore salvato più alto resta com'è (mai meno potenza).
+pub(crate) fn briscola_samples(saved: u32) -> u32 {
+    saved.max(ISMCTS_FROM)
+}
+
 /// Gioco scelto nella barra in alto.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Gioco {
@@ -140,6 +147,8 @@ impl BrisApp {
         let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, "settings")).unwrap_or_default();
         // All'apertura la Psy Fly e la lettura dello schermo sono sempre spente: le accende l'utente.
         settings.psy_fly = false;
+        // Nella Briscola il consiglio usa sempre la precisione Massima.
+        settings.assist_worlds = briscola_samples(settings.assist_worlds);
         let mut style = (*cc.egui_ctx.global_style()).clone();
         style.visuals = egui::Visuals::dark();
         style.visuals.panel_fill = Color32::from_rgb(20, 24, 22);
@@ -488,4 +497,29 @@ impl BrisApp {
         });
     }
 
+}
+
+#[cfg(test)]
+mod massima_tests {
+    use super::*;
+
+    /// Un'impostazione salvata a Veloce (1000) o Normale (3000) produce comunque la
+    /// configurazione Massima: ISMCTS con `ISMCTS_FROM` iterazioni su tutti i core.
+    #[test]
+    fn saved_fast_or_normal_precision_still_runs_massima() {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        for saved in [1000, 3000] {
+            let raw = format!(r#"{{"assist_worlds":{saved}}}"#);
+            let settings: Settings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(settings.assist_worlds, saved);
+            let samples = briscola_samples(settings.assist_worlds);
+            assert_eq!(samples, ISMCTS_FROM);
+            let cfg = engine_cfg(samples);
+            assert_eq!(cfg.ismcts, Some(ISMCTS_FROM), "salvato {saved}");
+            assert_eq!(cfg.threads, cores);
+        }
+        assert_eq!(briscola_samples(ISMCTS_FROM), ISMCTS_FROM);
+        assert_eq!(briscola_samples(50000), 50000, "mai meno potenza di quella salvata");
+        assert_eq!(Settings::default().assist_worlds, ISMCTS_FROM);
+    }
 }

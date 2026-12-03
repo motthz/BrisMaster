@@ -3027,6 +3027,15 @@ impl Assistant {
             if pos.step() == Step::OppMove && sights.my_drawn_lead_seen(&pos).is_some() {
                 return self.resync_from(scene, true);
             }
+            // Ho aperto io, la mia carta non si vede più, in mano c'è la pescata e l'avversario,
+            // che ha vinto la presa, ha già aperto quella dopo: la risposta non si vedrà mai. Si
+            // riparte da quello che si vede invece di chiederla (ricostruita a fine partita).
+            if pos.step() == Step::OppMove && sights.opp_lead_after_lag_seen(&pos).is_some()
+                && self.resync_from(scene, true)
+            {
+                return true;
+            }
+            let sights = &self.vision.sightings;
             if pos.step() != Step::OppMove
                 || !(sights.drew_after(&pos) || (pos.table.is_none() && sights.answered(&pos))
                     || (!switched_off("SENZA_PRESA_CHIUSA_SENZA_PESCATA") && sights.lead_gone(&pos)))
@@ -3983,6 +3992,8 @@ impl Assistant {
     }
 
     pub fn side_ui(&mut self, ui: &mut egui::Ui, samples: &mut u32, compact: bool) {
+        // Nella Briscola il consiglio usa sempre e solo la precisione Massima.
+        *samples = crate::app::briscola_samples(*samples);
         let ctx = ui.ctx().clone();
         self.poll_vision(&ctx);
         // Un'analisi bloccata o indietro di troppo si riavvia da sola, tenendo la partita.
@@ -4244,15 +4255,10 @@ impl Assistant {
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Consiglio").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("precision")
-                    .selected_text(precision_label(*samples))
-                    .show_ui(ui, |ui| {
-                        for s in [1000, 3000, crate::app::ISMCTS_FROM] {
-                            ui.selectable_value(samples, s, precision_label(s));
-                        }
-                    })
-                    .response
-                    .on_hover_text("Quanto calcola il motore: Veloce e Normale simulano distribuzioni delle carte coperte, Massima usa la ricerca ad albero (la più forte, circa un decimo di secondo)");
+                ui.label(RichText::new(precision_label(*samples)).weak()).on_hover_text(format!(
+                    "Il consiglio usa sempre la precisione Massima: ricerca ad albero (ISMCTS) con {} iterazioni, la rete che deduce le carte avversarie e tutti i core del PC",
+                    *samples
+                ));
             });
         });
         if self.screen_is_behind() {
@@ -4395,11 +4401,7 @@ pub fn is_rank_prefix(keys: &str) -> bool {
 }
 
 fn precision_label(s: u32) -> String {
-    match s {
-        0..=1000 => format!("Veloce ({s} mondi)"),
-        s if s < crate::app::ISMCTS_FROM => format!("Normale ({s} mondi)"),
-        _ => format!("Massima (ISMCTS {s})"),
-    }
+    format!("Precisione Massima (ISMCTS {s})")
 }
 
 fn review_picker(ui: &mut egui::Ui, id: impl egui::AsIdSalt, card: &mut Card) {
@@ -4921,6 +4923,40 @@ impl Sightings {
                     && self.table[c as usize].first > gone.last
             })
             .map(|c| self.table[c as usize].first)
+            .min()
+    }
+
+    /// Dopo un lag che ha nascosto la risposta e la pescata: ho aperto io, la mia carta non si
+    /// vede più in tavola, in mano c'è una carta nuova comparsa dopo (la pescata) e dalla parte
+    /// dell'avversario c'è da sola una carta comparsa anche lei dopo: l'avversario ha vinto la
+    /// presa e ha già aperto quella dopo. Da quale lettura si vede la sua apertura.
+    fn opp_lead_after_lag_seen(&self, pos: &Position) -> Option<u64> {
+        if switched_off("SENZA_LAG_APERTURA_AVVERSARIA") || pos.leader != ME || pos.deck_len <= 2 {
+            return None;
+        }
+        let lead = pos.table?;
+        let gone = self.table[lead as usize];
+        if gone.count == 0 || self.hand[lead as usize].last > gone.last || gone.last + 2 > self.frame {
+            return None;
+        }
+        let drawn = (0..40u8).any(|c| {
+            c != lead && !pos.played.contains(c) && !pos.hand.contains(c) && Some(c) != pos.trump_card
+                && self.in_hand(c) && self.recent(&self.hand[c as usize])
+                && self.hand[c as usize].first > gone.last && self.table[c as usize].count == 0
+        });
+        if !drawn {
+            return None;
+        }
+        let allowed = pos.allowed();
+        (0..40u8)
+            .filter(|&c| {
+                allowed.contains(c) && !pos.hand.contains(c) && self.hand[c as usize].count == 0
+                    && self.their_side[c as usize].count >= 1 && self.my_side[c as usize].count == 0
+                    && self.their_side[c as usize].margin >= AUTO_MARGIN
+                    && self.their_side[c as usize].first > gone.last
+                    && self.recent(&self.their_side[c as usize])
+            })
+            .map(|c| self.their_side[c as usize].first)
             .min()
     }
 

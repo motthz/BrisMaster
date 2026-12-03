@@ -144,3 +144,43 @@ Tracciate `1:8` e `1:7` (`BRIS_LAG_ONLY=8:ReplyAndDraw:0:Skipped BRIS_LAG_TRACE=
 - Turno di consiglio vecchio dentro un lag di catture saltate: valutare un avviso quando fra due
   catture passa più di un secondo (il consiglio si mette in pausa finché lo schermo non torna).
 - Allargare il banco a più semi e a lag di 2-3 fotogrammi e fotogrammi fuori ordine.
+
+## Ciclo 5 — 2026-12-03 00:00 — consolidamento (priorità: carte perse per lag)
+
+**Richiesta puntuale di Motthz (2 dicembre, 23:10).** Nella Briscola il consiglio usa sempre e
+solo la precisione Massima: tolto il menu Veloce/Normale/Massima, `app::briscola_samples` porta a
+`ISMCTS_FROM` ogni valore salvato più basso (al caricamento delle impostazioni e in `side_ui`,
+quindi anche nella finestra compatta). `engine_cfg` non cambia (i test e il controllo
+"regressione" lo usano con pochi mondi). Caso nuovo `saved_fast_or_normal_precision_still_runs_massima`.
+
+**Ipotesi.** Il caso indicato dal ciclo 4: `ReplyAndDraw:0:Skipped` con l'avversario che vince
+e apre la presa dopo (seme 1, prese 4, 9, 11, 17). Tracciato `1:4`: apro con 19, la risposta 28
+e il tavolo vuoto con la pescata non arrivano mai; poi si vede l'apertura avversaria 17 e in
+mano la pescata 37. `next_opp_play` scarta giustamente il 17 (comparso dopo la pescata), ma il
+ramo "carta avversaria non vista" chiedeva all'utente di scriverla e restava fermo finché
+`stuck >= RESTART`: intanto la presa 5 si giocava e la ripresa perdeva quattro giocate.
+
+**Cosa ho fatto.** `opp_lead_after_lag_seen` (interruttore `SENZA_LAG_APERTURA_AVVERSARIA`): ho
+aperto io, la mia carta è sparita dal tavolo da almeno due letture senza tornare in mano, in
+mano c'è una carta nuova comparsa dopo, e dalla parte dell'avversario c'è, con sicurezza e
+comparsa dopo, una carta che può avere. In quel caso `advance` riparte subito con
+`resync_from(scene, true)` (presa con risposta ignota, apertura avversaria nella presa dopo,
+ricostruzione a fine partita); se la ripresa non è ancora stabile si torna al percorso di prima.
+
+**Risultato.**
+- Caso nuovo `lag_hides_reply_and_draw_and_the_opponent_opens_the_next_trick` (1:4): fallisce
+  con l'interruttore (36/40), passa ora (40/40, partita intatta).
+- `ReplyAndDraw:0:Skipped`: storico giusto 25/40 → 30/40 (62,5% → 75,0%), giocate giuste
+  1475/1600 → 1495/1600.
+- Banco intero: storico giusto 375/400 → 380/400 (93,75% → 95,0%); intatte anche nel consiglio
+  370 → 375; giocate giuste 15807 → 15827 (98,79% → 98,92%); sicure sbagliate 75 → 74. Sei
+  partite migliorano (1:4, 1:11, 2:1, 2:3, 2:5 intatte; 1:9 da 36 a 37), nessuna peggiora.
+
+**Prossimi cicli (sempre sul lag).**
+- Seme 1, presa 9 `ReplyAndDraw:0:Skipped`: migliora ma resta a 37/40, da tracciare
+  (`BRIS_LAG_ONLY=9:ReplyAndDraw:0:Skipped BRIS_LAG_SEEDS=1 BRIS_LAG_TRACE=1`).
+- Seme 2, presa 19 (`Reply` e `ReplyAndDraw`, entrambi i modi): 38/40 con una giocata sicura ma
+  sbagliata e punti sbagliati, a mazzo finito: provare la deduzione dalle carte rimaste.
+- Seme 2, presa 8: resta il caso con più danno per singola partita.
+- Il prossimo ciclo dovrebbe essere di esplorazione: allargare il banco a più semi, lag di 2-3
+  fotogrammi e fotogrammi fuori ordine, per vedere se le correzioni reggono su partite diverse.

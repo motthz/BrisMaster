@@ -311,3 +311,16 @@ fn lag_hides_my_reply_and_draw_and_i_open_with_another_card() {
     assert!(out.points_ok && out.played_ok, "{out:?}");
     assert!(out.wrong_advice <= 1, "{out:?}");
 }
+
+/// Seme 1, presa 4, catture saltate: apro io, il lag nasconde la risposta dell'avversario e il
+/// tavolo vuoto con la pescata; l'avversario vince e, quando lo schermo torna, ha già aperto la
+/// presa 5. In mano c'è la carta pescata, mai vista prima. Prima l'app restava ad aspettare la
+/// risposta e chiedeva di scriverla: intanto la presa 5 si giocava, e quando ripartiva da sola
+/// mancavano quattro giocate (36/40, punti e carte uscite sbagliati). Ora la presa 4 resta con
+/// la risposta ignota (ricostruita a fine partita) e l'apertura dell'avversario è della presa 5.
+#[test]
+fn lag_hides_reply_and_draw_and_the_opponent_opens_the_next_trick() {
+    let out = lag_game(1, Some(Lag { trick: 4, moment: Moment::ReplyAndDraw, visible: 0, mode: Mode::Skipped }));
+    assert_eq!(out.wrong_identified, 0, "{out:?}");
+    assert!(out.intact(), "{out:?}");
+}

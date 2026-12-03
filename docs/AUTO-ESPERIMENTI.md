@@ -184,3 +184,45 @@ ricostruzione a fine partita); se la ripresa non è ancora stabile si torna al p
 - Seme 2, presa 8: resta il caso con più danno per singola partita.
 - Il prossimo ciclo dovrebbe essere di esplorazione: allargare il banco a più semi, lag di 2-3
   fotogrammi e fotogrammi fuori ordine, per vedere se le correzioni reggono su partite diverse.
+
+## Ciclo 6 — 2026-12-03 06:00 — esplorazione (priorità: carte perse per lag)
+
+**Ipotesi.** Il banco dei lag girava solo sui semi 1 e 2: allargarlo a più partite per vedere se
+le correzioni reggono e trovare il caso che fa più danno. Il seme 2, presa 8 (18/40 giocate
+giuste, 7 sicure ma sbagliate, in tutte e tre le varianti) restava il peggiore per singola partita.
+
+**Cosa ho provato.** Misura della 0.7.0.4 sui semi 1-4 (800 partite): intatte 752/800, giocate
+giuste 31781/32000, sicure sbagliate 82. Tracciato `2:8:Reply:0:Frozen` con un'aggiunta temporanea
+che stampava i punteggi della mano: apre l'avversario (1), la mia risposta 38 (cavallo di bastoni)
+non si vede mai, poi in mano c'è la pescata 32 (tre di bastoni) nello stesso posto. La lettura
+dava 32 con somiglianza 0,99 contro 0,24, ma `smooth` (il ritocco "mentre non si pesca la mano ha
+solo carte mie: una carta nuova dello stesso seme di una mia carta non vista, nello stesso posto e
+mai vista in tavola, è quella letta male") alzava il 38 sopra il 32 di 1,0. Così `full_hands` non
+registrava la mano nuova, `played_from_hand` non scattava (e comunque `misread_of` diceva "letta
+male"), la presa restava aperta e dopo `STALL` letture la partita si ricostruiva male.
+
+**Correzione.** Interruttore `SENZA_LAG_RISPOSTA_SOMIGLIANTE`: (1) in `smooth` il ritocco non si
+applica se c'è una presa in corso la cui carta, già vista in tavola, non si vede più da nessuna
+parte e dalla mia parte del tavolo non c'è niente (presa chiusa, mazzo con almeno due carte);
+(2) `played_from_hand` non si ferma su `misread_of` quando `lead_closed_by_reply` dice che apriva
+l'avversario, la sua carta è sparita, dalla mia parte non c'è niente e la carta sparita dalla
+mano era stata vista almeno tre volte con sicurezza.
+
+**Risultato.**
+- Caso nuovo `lag_hides_my_reply_and_the_draw_looks_like_the_card_i_played` (seme 2, presa 8,
+  `Reply` fermo e saltato, `ReplyAndDraw` saltato): fallisce con l'interruttore (18/40), passa ora.
+- Semi 1-4: intatte 752/800 → 763/800 (94,0% → 95,4%); giocate giuste 31781 → 31883 su 32000
+  (99,32% → 99,63%); sicure sbagliate 82 → 59. Diventano intatte 2:8 (tre varianti), 2:16 (due),
+  3:1 (tre), 4:6 (tre); 2:16 `ReplyAndDraw` passa da 32 a 37. Nessuna partita peggiora.
+- Semi 1-2 (il banco delle release precedenti): intatte 375 → 380 su 400; giocate giuste
+  15827 → 15914; sicure sbagliate 74 → 53.
+
+**Prossimi cicli (sempre sul lag).**
+- Seme 2, prese 4 e 7, `ReplyAndDraw:0:Skipped`: 8/40 e 13/40 giocate giuste con 26 e 21 sicure
+  sbagliate e solo 17 prese: ora sono il caso più dannoso del banco. Da tracciare con
+  `BRIS_LAG_ONLY=4:ReplyAndDraw:0:Skipped BRIS_LAG_SEEDS=2 BRIS_LAG_TRACE=1 DEBUG_PASSI=1`.
+- Lo stesso ritocco di `smooth` può colpire anche fuori dal lag quando la presa si chiude in un
+  attimo: provare il banco con prese chiuse in un solo fotogramma.
+- Seme 1, presa 1 `Lead:0`: 40/40 giocate ma punti sbagliati e 16 turni di consiglio sbagliati
+  (chi apre la partita dedotto male?).
+- Presa 18-19 a mazzo finito (tutti i semi): 2-3 giocate sbagliate, spesso una sicura.

@@ -324,3 +324,19 @@ fn lag_hides_reply_and_draw_and_the_opponent_opens_the_next_trick() {
     assert_eq!(out.wrong_identified, 0, "{out:?}");
     assert!(out.intact(), "{out:?}");
 }
+
+/// Seme 2, presa 8: apre l'avversario, il lag nasconde la mia risposta e quando lo schermo
+/// torna la presa è chiusa e in mano c'è la pescata, dello stesso seme della carta giocata e
+/// nello stesso posto della mano. Prima la pescata si prendeva per la carta giocata letta male:
+/// la presa restava aperta, la partita si ricostruiva dallo storico e da lì in poi metà delle
+/// giocate erano sbagliate (18/40, sette sicure ma sbagliate). Ora la presa chiusa dice che ho
+/// risposto con l'unica carta sparita dalla mano, e la partita resta intatta.
+#[test]
+fn lag_hides_my_reply_and_the_draw_looks_like_the_card_i_played() {
+    let cases = [(Moment::Reply, Mode::Frozen), (Moment::Reply, Mode::Skipped), (Moment::ReplyAndDraw, Mode::Skipped)];
+    for (moment, mode) in cases {
+        let out = lag_game(2, Some(Lag { trick: 8, moment, visible: 0, mode }));
+        assert_eq!(out.wrong_identified, 0, "{moment:?} {mode:?}: {out:?}");
+        assert!(out.intact(), "{moment:?} {mode:?}: {out:?}");
+    }
+}

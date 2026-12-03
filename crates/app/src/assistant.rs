@@ -1937,7 +1937,16 @@ impl Assistant {
         }
         // Mentre non si pesca la mano ha solo carte mie: una carta "nuova" dello stesso seme di una
         // mia carta che in questa lettura non si vede è quella, letta male.
-        if matches!(self.pos.step(), Step::MyMove | Step::OppMove) && out.hand.len() == self.pos.hand.len() as usize {
+        // (Ma se la carta della presa in corso non si vede più e dalla mia parte non c'è niente, la
+        // presa si è chiusa e si è pescato: un lag può aver nascosto la mia risposta, e la pescata
+        // dello stesso seme, finita nello stesso posto, è davvero una carta nuova.)
+        let closed = !switched_off("SENZA_LAG_RISPOSTA_SOMIGLIANTE") && self.pos.deck_len >= 2 && out.my_slot.is_none()
+            && self.pos.table.is_some_and(|lead| {
+                self.vision.sightings.table.get(lead as usize).is_some_and(|t| t.count > 0)
+                    && !out.opp_slot.iter().chain(out.my_slot.iter()).chain(out.hand.iter())
+                        .any(|v| v.best(CardSet::FULL).is_some_and(|b| b.0 == lead))
+            });
+        if !closed && matches!(self.pos.step(), Step::MyMove | Step::OppMove) && out.hand.len() == self.pos.hand.len() as usize {
             let best = |v: &CardView| v.best(CardSet::FULL).map(|b| b.0);
             let read: Vec<Option<Card>> = out.hand.iter().map(best).collect();
             let unseen: Vec<Card> = self.pos.hand.iter().filter(|c| !read.contains(&Some(*c))).collect();
@@ -5241,6 +5250,19 @@ impl Sightings {
             .map(|c| (c, false))
     }
 
+    /// Apriva l'avversario, la sua carta (vista in tavola) adesso non c'è più e dalla mia parte del
+    /// tavolo non c'è niente: la presa si è chiusa e la mia risposta è l'unica carta sparita dalla
+    /// mano, vista in mano più volte con sicurezza (una lettura sola potrebbe essere sbagliata).
+    fn lead_closed_by_reply(&self, pos: &Position, scene: &Scene, missing: &[Card]) -> bool {
+        if switched_off("SENZA_LAG_RISPOSTA_SOMIGLIANTE") || pos.leader != OPP || pos.deck_len < 2 || scene.my_slot.is_some() {
+            return false;
+        }
+        let (Some(lead), [mine]) = (pos.table, missing) else { return false };
+        let (gone, h) = (&self.table[lead as usize], &self.hand[*mine as usize]);
+        let lead_visible = scene.opp_slot.as_ref().and_then(|v| v.best(CardSet::FULL)).is_some_and(|b| b.0 == lead);
+        gone.count > 0 && gone.last < self.frame && !lead_visible && h.count >= 3 && h.margin >= AUTO_MARGIN
+    }
+
     /// La mia carta sparita dalla mano mentre al suo posto è arrivata la pescata (o, a mazzo
     /// finito, la mano si è accorciata).
     fn played_from_hand(&self, pos: &Position, scene: &Scene) -> Option<Card> {
@@ -5257,9 +5279,13 @@ impl Sightings {
         let new = b.iter().filter(|c| !pos.hand.contains(**c)).count();
         let n = pos.hand.len() as usize;
         let fits = (b.len() == n && new == 1) || (b.len() + 1 == n && new == 0 && pos.deck_len == 0);
-        // (Una carta "nuova" che è solo una mia carta letta male non dice niente.)
+        // (Una carta "nuova" che è solo una mia carta letta male non dice niente. Ma se apriva
+        // l'avversario e la sua carta non si vede più mentre dalla mia parte non c'è niente, la
+        // presa si è chiusa: ho risposto per forza con l'unica carta sparita dalla mano, anche se
+        // la pescata le somiglia e finisce nello stesso posto. Succede quando un lag nasconde la
+        // risposta: senza questo la presa restava aperta e la partita si ricostruiva male.)
         if let Some(&fresh) = b.iter().find(|c| !pos.hand.contains(**c)) {
-            if self.misread_of(pos, fresh).is_some() {
+            if self.misread_of(pos, fresh).is_some() && !self.lead_closed_by_reply(pos, scene, &missing) {
                 return None;
             }
         }

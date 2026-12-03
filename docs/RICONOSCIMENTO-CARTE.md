@@ -425,6 +425,7 @@ All of them are run with `cargo test --release -p brismaster NAME -- --ignored -
 | `mazzi_sconosciuti` (vision/mod.rs) | percentage of correct cards on never-seen decks, on many tables in two orders | `MAZZI=folder` (one subfolder per deck, `00.png`..`39.png`), `MEMORIA=1` for the first game teaches and the second measures |
 | `banco_siti`, `banco`, `banco_partite` | tables and games on fake sites | |
 | `tavoli_varianti` (assistant.rs) | whole games on 15 table layouts: deck or trump elsewhere, upright trump, cards side by side, overlapped or tilted, low resolution; counts perfect games, interventions and plays given to the wrong player | `VARIANTE=name` for one layout only, `VARIANTI_SEMI=n` games per layout, `SALVA=folder` keeps the screenshots |
+| `banco_rivincita` (assistant/rematch_tests.rs) | games back to back: game A finished, or abandoned after any trick or with a lead on the table, then game B; measures only game B (plays, points, played cards, advice) | `BRIS_RIVINCITA_SEEDS=1,2`, `BRIS_RIVINCITA_ONLY=AfterTrick(5)`, `BRIS_RIVINCITA_TRACE=1`; switch `SENZA_RIVINCITA_RAPIDA` |
 | `diagnosi_immagine` | what the reading finds in any screenshot | `IMG=screenshot.png` |
 | `prova_rete` | the network's 3 most likely cards for a card | `RETE=card.png` |
 | `esporta_riferimenti`, `esporta_viste` | data for training the network | section 6 |

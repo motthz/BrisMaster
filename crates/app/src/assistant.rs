@@ -1393,9 +1393,9 @@ impl Assistant {
             // briscola letta male una volta non deve far ricominciare la partita.
             // E solo se lo dicono più letture di fila: un errore di lettura non deve ricominciare
             // una partita in corso.
-            if self.new_deal(scene) {
+            if let Some(needed) = self.new_deal(scene) {
                 self.vision.new_deal += tick;
-                if self.vision.new_deal >= 6 || self.pos.step() == Step::Over {
+                if self.vision.new_deal >= needed || self.pos.step() == Step::Over {
                     self.reset();
                 }
             } else {
@@ -2907,7 +2907,7 @@ impl Assistant {
                 m >= AUTO_MARGIN && ((c == t && self.pos.deck_len > 2) || self.pos.table == Some(c))
             })
         };
-        if scene.hand.iter().any(impossible) {
+        if scene.hand.iter().any(impossible) && !self.looks_like_new_deal(scene) {
             let trump = [&scene.trump, &scene.opp_slot, &scene.my_slot]
                 .into_iter()
                 .flatten()
@@ -3242,10 +3242,14 @@ impl Assistant {
     /// Vero se lo schermo mostra una partita nuova: briscola scoperta, tre carte in mano e tavolo
     /// vuoto, quando la partita in corso è finita, ha il mazzo esaurito (la briscola non si
     /// vedrebbe più) o aveva un'altra briscola. Così si riparte anche dopo una partita interrotta.
-    fn new_deal(&mut self, scene: &Scene) -> bool {
-        let Some(t) = &scene.trump else { return false };
+    /// Restituisce quanti scatti di letture uguali servono per ricominciare: pochi quando la
+    /// briscola nuova e le tre carte nuove in mano sono lette con sicurezza (una rivincita
+    /// o una partita abbandonata: se l'avversario apre subito, il tavolo vuoto dura poco più di
+    /// un secondo), sei negli altri casi.
+    fn new_deal(&mut self, scene: &Scene) -> Option<u32> {
+        let Some(t) = &scene.trump else { return None };
         if self.pos.trump_card.is_none() {
-            return false;
+            return None;
         }
         let sure = |v: &CardView| v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0);
         // Tre carte diverse fra loro e dalla briscola (una lettura confusa della schermata finale
@@ -3280,7 +3284,30 @@ impl Assistant {
         // male (il sette per il sei) non basta a ricominciare.
         let new_hand = scene.hand.iter().filter_map(sure).all(|c| !self.pos.hand.contains(c));
         let deck_over = self.pos.deck_len == 0;
-        fresh && (self.pos.step() == Step::Over || (all_sure && new_hand && (deck_over || other_trump || replayed)))
+        let quick = self.looks_like_new_deal(scene);
+        if !(fresh && (self.pos.step() == Step::Over || quick || (all_sure && new_hand && (deck_over || other_trump || replayed)))) {
+            return None;
+        }
+        Some(if quick { 2 } else { 6 })
+    }
+
+    /// Lo schermo sembra una distribuzione nuova mentre questa partita è in corso: tavolo vuoto,
+    /// un'altra briscola letta con sicurezza e tre carte in mano lette con sicurezza, diverse fra
+    /// loro e almeno due non mie (durante una partita, da un tavolo vuoto al successivo, la mano
+    /// cambia di una sola carta: quella pescata). La mano nuova può contenere per caso una carta
+    /// della mano vecchia, o la briscola della partita vecchia.
+    fn looks_like_new_deal(&self, scene: &Scene) -> bool {
+        if switched_off("SENZA_RIVINCITA_RAPIDA") || self.pos.step() == Step::Over {
+            return false;
+        }
+        let Some(old) = self.pos.trump_card else { return false };
+        let sure = |v: &CardView| v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0);
+        let Some(trump) = scene.trump.as_ref().and_then(sure) else { return false };
+        let hand: Vec<Card> = scene.hand.iter().filter_map(sure).collect();
+        trump != old && scene.opp_slot.is_none() && scene.my_slot.is_none()
+            && scene.hand.len() == 3 && hand.len() == 3
+            && hand.iter().enumerate().all(|(i, c)| *c != trump && !hand[..i].contains(c))
+            && hand.iter().filter(|&&c| !self.pos.hand.contains(c)).count() >= 2
     }
 
     /// Conta le letture in cui lo schermo contraddice la partita inserita (un'altra briscola, una
@@ -5548,6 +5575,9 @@ mod session_replay;
 
 #[cfg(test)]
 mod lag_tests;
+
+#[cfg(test)]
+mod rematch_tests;
 
 #[cfg(test)]
 mod tests {

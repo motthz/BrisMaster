@@ -2307,6 +2307,31 @@ impl Assistant {
         self.resync_with(scene, free, false)
     }
 
+    /// Devo ancora pescare, ma dopo un tratto in cui il tavolo non si vedeva (un'altra finestra
+    /// davanti) in mano manca una mia carta e le carte nuove, lette con sicurezza, sono più di
+    /// quelle da pescare: mentre il tavolo era coperto si è giocata almeno una presa intera.
+    /// Prima la prima carta nuova diventava la pescata e la presa nascosta non si contava: la
+    /// carta dell'avversario della presa dopo finiva nella presa sbagliata e lo storico slittava.
+    fn hidden_trick_while_drawing(&self, scene: &Scene) -> bool {
+        if switched_off("SENZA_FINESTRA_PRESA_NASCOSTA") || !self.vision.gap {
+            return false;
+        }
+        let pos = self.pos;
+        let Step::Draw(pending) = pos.step() else { return false };
+        if pos.tricks == 0 || pos.trump_card.is_none() {
+            return false;
+        }
+        let sure: Vec<Card> = scene.hand.iter()
+            .filter_map(|v| v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0))
+            .collect();
+        if sure.len() != scene.hand.len() || sure.iter().any(|&c| pos.played.contains(c)) {
+            return false;
+        }
+        let missing = pos.hand.iter().filter(|c| !sure.contains(c)).count();
+        let new = sure.iter().filter(|&&c| !pos.hand.contains(c)).count();
+        missing >= 1 && new >= missing + pending as usize
+    }
+
     fn resync_with(&mut self, scene: &Scene, free: bool, forced: bool) -> bool {
         // Solo dopo un tratto in cui il tavolo non si vedeva davvero.
         if !self.vision.gap && !free {
@@ -2414,7 +2439,9 @@ impl Assistant {
         // Se le carte nuove bastano già a spiegarla, le altre che mancano dalla mano non sono
         // giocate: sono solo non lette adesso, e restano in mano.
         let led = pos.table.is_some() && pos.step() == Step::OppMove;
-        let drawn = new.len() + drawn_and_played as usize;
+        // (Se dovevo ancora pescare, una delle carte nuove è quella pescata: non conta come presa.)
+        let pending = if switched_off("SENZA_FINESTRA_PRESA_NASCOSTA") { 0 } else { pos.to_draw as usize };
+        let drawn = (new.len() + drawn_and_played as usize).saturating_sub(pending);
         let unread = !(exhausted || pos.deck_len == 0) && led && drawn == 1 && !gone.is_empty();
         let done = if exhausted || pos.deck_len == 0 {
             (20 - each).saturating_sub(pos.tricks)
@@ -2757,7 +2784,9 @@ impl Assistant {
         let done = if exhausted || pos.deck_len == 0 {
             (20 - each).saturating_sub(pos.tricks)
         } else {
-            (missing.len() + led as usize).max(new.len()) as u8
+            // (Se dovevo ancora pescare, una delle carte nuove è quella pescata.)
+            let pending = if switched_off("SENZA_FINESTRA_PRESA_NASCOSTA") { 0 } else { pos.to_draw as usize };
+            (missing.len() + led as usize).max(new.len().saturating_sub(pending)) as u8
         };
         if done == 0 || pos.tricks + done > 19 {
             return false;
@@ -2973,6 +3002,11 @@ impl Assistant {
                     self.rec.write(&self.pos);
                     self.changed();
                     return true;
+                }
+                // Il tavolo non si è visto e intanto si è giocata almeno una presa intera: la
+                // pescata non si prende dalle carte nuove, si riparte da quello che si vede.
+                if self.hidden_trick_while_drawing(scene) {
+                    return self.resync_with(scene, true, false);
                 }
                 sights.next_draw(&pos)
             }
@@ -5578,6 +5612,9 @@ mod lag_tests;
 
 #[cfg(test)]
 mod rematch_tests;
+
+#[cfg(test)]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

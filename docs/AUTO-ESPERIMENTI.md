@@ -587,6 +587,14 @@ due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
   finale e banco dei lag rimisurati (numeri sopra, una sola partita del banco finale, seme 16
   `18:ReplyAndDraw`, perde il miglioramento e torna com'era). Il banco finestra è misurato prima
   di questa restrizione, che fa solo scattare la regola meno spesso.
+- Il secondo giro del confronto ha trovato un peggioramento nella sessione `01-release-624`
+  (`TinyTableBare`, seme 1): la mia risposta alla presa 19 non si legge mai, la presa si chiudeva
+  subito con `enter`, che chiama `auto_fill` e completa da solo la presa 20, così al mio ultimo turno
+  l'app era già a fine partita (`blocked_wrong_phase` 0 → 1, `longest_unavailable_turns` 0 → 1).
+  Ora la chiusura immediata a mazzo finito è una funzione a parte (`my_reply_closed_at_deck_end`),
+  chiamata in `advance_inner` quando `next_my_play` non trova niente, e registra la risposta con
+  `record_entered_card` senza `auto_fill`. La sessione torna identica alla 0.7.0.10; riserva 4/4;
+  banco finale e banco dei lag identici al giro prima (numeri sopra).
 
 **Cosa resta (prossimi cicli, temi vari).**
 - Lag nel finale ancora aperti nel banco finale (40 casi): `19:ReplyAndDraw` (13, risposta e tavolo

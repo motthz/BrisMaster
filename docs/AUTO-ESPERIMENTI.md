@@ -322,3 +322,58 @@ cambia di una sola carta). Allora `new_deal` ricomincia dopo due scatti invece d
   di fine partita con le carte ancora in tavola, finestra coperta durante il cambio.
 - Lag (non prima del prossimo ciclo): lag a mazzo finito (prese 18-20) e seme 1 presa 9.
 - Falsi positivi: elementi del sito presi per carte durante l'animazione della distribuzione.
+
+## Ciclo 9 — 2026-12-04 00:00 — esplorazione (finestra coperta o ridimensionata)
+
+**Perché questo tema.** Il ciclo 8 era sulle rivincite, i cicli 3-7 sul lag. Nessun banco misurava
+la cosa più comune che fa chi gioca: passare a un'altra finestra mentre l'avversario pensa, o
+rimpicciolire/ingrandire il browser a metà partita. Per qualche secondo l'app non vede il tavolo.
+
+**Banco nuovo.** `banco_finestra` (`assistant/window_tests.rs`, ignorato): partita completa in cui,
+dall'inizio della presa 2, 5, 9, 13 o 17, il tavolo è coperto da un'altra finestra (grigia con
+testo) per 1, 2, 3, 5 o 6 stati (ogni presa sono tre stati: apertura, risposta, pescata; 3 = una
+presa intera, 6 = due), oppure lo schermo catturato si scala di 0,6, 0,75 o 1,3, oppure è coperto
+per una presa e torna scalato. Si misurano le giocate viste (almeno una cattura) registrate giuste,
+le sicure sbagliate, e il consiglio dalla presa dopo il ritorno. Variabili `BRIS_FINESTRA_SEEDS`,
+`BRIS_FINESTRA_ONLY`, `BRIS_FINESTRA_TRACE`, `BRIS_FINESTRA_TUTTI`. Gira in circa 12 minuti.
+
+**Misura della 0.7.0.7 (semi 1-4, 220 partite).** Seguite 99/220 (45,0%), giocate viste giuste
+6940/8480 (81,8%), 680 sicure sbagliate, consiglio sbagliato dopo il ritorno 300/2176. La finestra
+solo ridimensionata va bene (la misura delle carte si riprende alla prima lettura). Le coperture di
+una presa intera (3 stati) rovinano quasi sempre la partita.
+
+**Causa (tracciato `BRIS_FINESTRA_TRACE=1`, seme 1 `Covered(5, 3)`).** L'app era in `Draw(1)` (la
+presa 4 chiusa, la pescata ancora da vedere). Torna il tavolo vuoto con la mano [25, 37, 20]: il 5
+è stato giocato nella presa nascosta, 37 e 20 sono nuove. `next_draw` prendeva il 20 come pescata,
+poi la presa nascosta non si contava: l'apertura avversaria della presa 6 diventava della presa 5
+e lo storico restava spostato fino a una ripresa tre prese dopo. Inoltre `resync_with` e
+`restart_empty`, chiamati in `Draw`, contavano la pescata attesa come una presa in più.
+
+**Correzione (interruttore `SENZA_FINESTRA_PRESA_NASCOSTA`).** `hidden_trick_while_drawing`: dopo
+un tratto senza tavolo (`vision.gap`), in `Draw` la mano letta tutta con sicurezza ha almeno una
+mia carta in meno e più carte nuove di quelle da pescare: la pescata non si prende, si chiama
+`resync_with(scene, true, false)` (presa nascosta con la carta avversaria ignota; a tavolo vuoto
+`restart_empty`, poi la prima carta in tavola dice chi apre). In `resync_with` e `restart_empty` la
+pescata attesa (`pos.to_draw`) non conta più come presa fatta.
+
+**Risultato.**
+- Caso nuovo `covered_window_for_a_whole_trick_keeps_following_the_game` (seme 1 `Covered(5, 3)`,
+  seme 3 `Covered(9, 3)`, seme 4 `CoveredResized(5, 3, 0.75)`): fallisce con l'interruttore, passa ora.
+- Banco finestra: seguite 99 → 166 su 220 (45,0% → 75,5%); giocate viste giuste 6940 → 7681 su
+  8480 (81,8% → 90,6%); sicure sbagliate 680 → 344; consiglio sbagliato dopo il ritorno 300 → 163
+  su 2176 (13,8% → 7,5%). Nessuna partita seguita prima smette di esserlo; 16 partite già rovinate
+  perdono una giocata vista giusta o ne aggiungono una sicura sbagliata (coperture di due prese:
+  vedi sotto).
+- Test del workspace verdi su Linux (180 + gli altri crate); banchi dei lag e delle rivincite: vedi
+  il corpo della PR.
+
+**Prossimi cicli (temi vari).**
+- Finestra coperta per due prese intere (`Covered(k, 5)` e `Covered(k, 6)`, 39 delle 54 partite
+  rimaste): dalla mano (una carta in meno, due nuove) non si capisce se le prese nascoste sono una
+  o due (pescata e giocata subito). Idee: contare le prese quando il mazzo finisce (oggi si corregge
+  solo il totale) e rinumerare le prese dopo il buco; usare il tempo passato al buio come indizio
+  debole; chiedere conferma all'utente solo in quel caso.
+- Seme 3 `CoveredResized(*, 3, *)`: partita seguita ma 19 prese alla fine (l'ultima presa non si
+  chiude dopo una finestra tornata a un'altra grandezza).
+- Lag (tocca di nuovo dal prossimo ciclo): mazzo finito, prese 18-20, e seme 1 presa 9.
+- Rivincita: abbandono a mazzo finito con un'apertura in tavola (seme 3 `MidTrick(19)`).

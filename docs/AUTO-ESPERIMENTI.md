@@ -574,7 +574,9 @@ due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
 - Banco dei lag semi 1-4: intatte 767 → 778 su 800 (95,9% → 97,3%), giocate giuste 31945 → 31970,
   sicure sbagliate 12 → 5; nessuna riga peggiora (seme 4 `18:ReplyAndDraw` migliora senza guarire).
 - Banco finestra semi 1-4: seguite 170/220 invariate, giocate viste giuste 7743 → 7745, sicure
-  sbagliate 344 → 342. Banco avvio semi 1-8: identico (64/168, 3485/3640).
+  sbagliate 344 → 342 (una sola riga cambia, seme 2 `Covered(17, 5)`, e migliora). Banco avvio
+  semi 1-8, rivincite semi 1-4 (166/168, 6707/6720) e prima presa semi 1-40 (80/80): identici.
+- Test del workspace verdi su Linux (186 dell'app + gli altri crate).
 
 **Cosa resta (prossimi cicli, temi vari).**
 - Lag nel finale ancora aperti nel banco finale (40 casi): `19:ReplyAndDraw` (13, risposta e tavolo

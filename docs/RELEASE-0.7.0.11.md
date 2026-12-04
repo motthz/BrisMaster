@@ -21,7 +21,7 @@ Banchi esistenti:
 
 - Banco dei lag (800 partite, lag su ogni presa): partite intatte 767 → 778 (95,9% → 97,3%), giocate giuste 31945 → 31970 su 32000, sicure sbagliate 12 → 5; nessuna partita peggiora.
 - Banco della finestra coperta o ridimensionata (220 partite): partite seguite 170 su 220 invariate, giocate viste giuste 7743 → 7745 su 8480, sicure sbagliate 344 → 342.
-- Banchi dell'avvio a partita già cominciata, delle rivincite e della prima presa: vedi il corpo della PR.
+- Banchi dell'avvio a partita già cominciata (168 partite), delle rivincite (168 coppie) e della prima presa (80 partite): identici.
 
 ## Installazione
 

@@ -569,7 +569,7 @@ due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
   `endgame_lag_on_the_last_draw_keeps_the_final_tricks` (seme 1 presa 17): falliscono con gli
   interruttori, passano ora.
 - Banco finale (640): intatte 558 → 600 (87,2% → 93,8%), punti giusti 584 → 613 (91,3% → 95,8%),
-  giocate giuste 25400 → 25502 su 25600, sicure sbagliate 46 → 19. 42 casi risolti, nessuno peggiora
+  giocate giuste 25400 → 25500 su 25600, sicure sbagliate 46 → 19. 42 casi risolti, nessuno peggiora
   (confronto riga per riga).
 - Banco dei lag semi 1-4: intatte 767 → 778 su 800 (95,9% → 97,3%), giocate giuste 31945 → 31970,
   sicure sbagliate 12 → 5; nessuna riga peggiora (seme 4 `18:ReplyAndDraw` migliora senza guarire).
@@ -577,6 +577,16 @@ due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
   sbagliate 344 → 342 (una sola riga cambia, seme 2 `Covered(17, 5)`, e migliora). Banco avvio
   semi 1-8, rivincite semi 1-4 (166/168, 6707/6720) e prima presa semi 1-40 (80/80): identici.
 - Test del workspace verdi su Linux (186 dell'app + gli altri crate).
+- Il confronto della CI ha bocciato il primo giro: la prova di riserva `riserva-legno-caldo` (carte
+  coperte a metà, 19/40 giocate viste) finiva con i punti sbagliati. La risposta dell'avversario alla
+  presa 19 non si era vista davvero, ho vinto io e alla presa 20 la mia apertura non si è letta per
+  un fotogramma: la sua risposta, vista da sola una volta, sembrava una sua apertura e
+  `hidden_reply_at_deck_end` deduceva la risposta sbagliata. Ora la regola vale solo se la sua carta
+  si è vista da sola almeno due volte e nessuna mia carta compare dopo il tavolo vuoto
+  (`my_card_after_clear`); altrimenti si fa come prima. Riserva 4/4 Ok, casi nuovi verdi, banco
+  finale e banco dei lag rimisurati (numeri sopra, una sola partita del banco finale, seme 16
+  `18:ReplyAndDraw`, perde il miglioramento e torna com'era). Il banco finestra è misurato prima
+  di questa restrizione, che fa solo scattare la regola meno spesso.
 
 **Cosa resta (prossimi cicli, temi vari).**
 - Lag nel finale ancora aperti nel banco finale (40 casi): `19:ReplyAndDraw` (13, risposta e tavolo

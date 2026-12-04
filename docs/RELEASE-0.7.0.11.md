@@ -13,7 +13,7 @@ Banco nuovo dei lag nel finale: 16 partite, un lag su ognuna delle prese 17-20 (
 
 - Partite intatte (tutte le giocate giuste, punti giusti, consiglio sempre giusto): 558 su 640 (87,2%) → 600 su 640 (93,8%).
 - Punti giusti a fine partita: 584 su 640 (91,3%) → 613 su 640 (95,8%).
-- Giocate registrate giuste: 25400 su 25600 (99,22%) → 25502 su 25600 (99,62%).
+- Giocate registrate giuste: 25400 su 25600 (99,22%) → 25500 su 25600 (99,61%).
 - Giocate registrate sicure ma sbagliate: 46 → 19.
 - Nessuna partita peggiora (confronto riga per riga).
 

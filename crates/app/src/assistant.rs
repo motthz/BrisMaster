@@ -5278,7 +5278,9 @@ impl Sightings {
     /// aperto la presa dopo (`opp_lead_after_lag_seen`). Le sue carte sono tutte note (quelle non
     /// ancora uscite): la risposta è l'unica, fra le altre, con cui la presa è sua.
     fn hidden_reply_at_deck_end(&self, pos: &Position) -> Option<Card> {
-        if pos.deck_len != 0 || pos.leader != ME || switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO") {
+        if pos.deck_len != 0 || pos.leader != ME || switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO")
+            || self.my_card_after_clear(pos)
+        {
             return None;
         }
         let first = self.opp_lead_after_lag_seen(pos)?;
@@ -5294,6 +5296,11 @@ impl Sightings {
             [r] => Some(*r),
             _ => None,
         }
+    }
+
+    /// Una mia carta della mano vista dalla mia parte del tavolo dopo l'ultimo tavolo vuoto.
+    fn my_card_after_clear(&self, pos: &Position) -> bool {
+        pos.hand.iter().any(|c| self.my_side[c as usize].count > 0 && self.my_side[c as usize].last > self.last_empty_table)
     }
 
     fn opp_lead_after_lag_seen(&self, pos: &Position) -> Option<u64> {
@@ -5325,7 +5332,7 @@ impl Sightings {
         (0..40u8)
             .filter(|&c| {
                 allowed.contains(c) && !pos.hand.contains(c) && self.hand[c as usize].count == 0
-                    && self.their_side[c as usize].count >= 1 && self.my_side[c as usize].count == 0
+                    && self.their_side[c as usize].count >= if ended { 2 } else { 1 } && self.my_side[c as usize].count == 0
                     && self.their_side[c as usize].margin >= AUTO_MARGIN
                     && self.their_side[c as usize].first > since
                     && self.recent(&self.their_side[c as usize])
@@ -5764,6 +5771,9 @@ impl Sightings {
                 let opening = self.table[lead as usize];
                 opening.count > 0 && opening.last < self.last_empty_table && self.hand[lead as usize].last <= opening.last
             })
+            // (Se dopo il tavolo vuoto si vede una mia carta, la presa dopo l'ho aperta io (o la
+            // lettura è incerta): non si conclude niente e si fa come prima.)
+            .filter(|_| !self.my_card_after_clear(pos))
             .map(|_| self.last_empty_table);
         let candidates = (0..40u8)
             .filter(|&c| allowed.contains(c) && !self.in_hand(c) && !skip(c) && !self.before_clear(&self.opp_sight(c)))

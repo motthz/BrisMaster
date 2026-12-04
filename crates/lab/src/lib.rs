@@ -11,6 +11,7 @@
 
 pub mod riga;
 pub mod tavolo;
+pub mod umano;
 pub mod valida;
 
 pub use riga::{Origine, Riga, INTESTAZIONE, SCHEMA};

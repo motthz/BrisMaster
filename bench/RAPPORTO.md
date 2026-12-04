@@ -1,5 +1,13 @@
 # Rapporto dei test massivi
 
+## Aggiornamento 2026-11-28: bot umano stimato sulle partite vere (Massima 2.0, fase 3)
+
+Bot umano (`umano-vero`) stimato sulle 100 partite vere del sito (12 persone): indovina il 77,7%
+delle carte di persone mai viste in allenamento (a caso 34,2%). Massima con deduzione
+(20.000 iterazioni) vince il **77,1% ± 0,8** contro il bot umano su 10.800 partite, contro il
+76,5% ± 8,3 delle 100 partite con le persone vere. 11 statistiche di gioco su 12 cadono
+nell'intervallo delle persone. Dettagli in `docs/BOT-UMANO.md`.
+
 ## Aggiornamento 2026-10-28: Massima deduce le carte avversarie
 
 Giocatore provato: **Massima con deduzione** (`infer:20000:1:1000:0.25`): l'ISMCTS potenziato a 20.000

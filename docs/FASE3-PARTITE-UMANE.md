@@ -95,10 +95,8 @@ Prima esportazione (24/11/2026): 75 partite, 73 di persone, tutte valide; 9 brow
 Il giocatore è sempre un codice, mai nome, email o IP (gli IP vanno trasformati in codici
 prima di arrivare qui). I dati raccolti non vanno nel repo.
 
-## Passi successivi
+## Stato (28/11/2026)
 
-1. Raccogliere altre partite dal sito (obiettivo 2.000 partite, 50 persone).
-2. Analisi delle partite vere: carichi, tagli, assi e tre tenuti, errori per fase della partita.
-3. Bot umano allenato sui dati veri, con test su persone mai viste in allenamento.
-4. Validazione del bot umano su 100.000 partite: il riferimento è la percentuale di Massima
-   contro il bot umano.
+Raccolta chiusa a 100 partite (12 persone) su decisione di Motthz. Il bot umano è stimato su
+queste partite: vedi `docs/BOT-UMANO.md` (indovina il 77,7% delle carte di persone mai viste;
+Massima vince il 77,1% contro il bot e il 76,5% contro le persone vere).

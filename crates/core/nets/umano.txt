@@ -1,0 +1,22 @@
+# Pesi del bot umano: modello completo, penalità 1, stimati da lab-bot-umano su 100 partite vere
+# (12 persone, 1900 decisioni non obbligate). Una riga per caratteristica.
+0.17071 # apre: preferenza della rete
+-0.71994 # apre: briscola
+-2.16498 # apre: punti della carta
+-1.02116 # apre: forza della carta
+-0.40458 # apre: carico (asso o tre non di briscola)
+0.21542 # risponde: preferenza della rete
+-1.40232 # risponde: briscola
+-1.50203 # risponde: punti della carta
+-0.18048 # risponde: forza della carta
+1.29247 # risponde: carico
+0.79258 # risponde: prende
+1.51275 # risponde: prende x punti sul tavolo
+-0.52660 # risponde: taglia con una briscola
+-2.37172 # risponde: non prende x punti della carta (regala)
+1.49301 # risponde: briscola x punti sul tavolo
+0.12513 # mazzo finito: preferenza della rete
+0.79288 # mazzo finito: briscola
+0.66325 # mazzo finito: punti della carta
+0.70245 # carta più povera della mano (liscio)
+-0.07850 # briscola a inizio partita (mazzo >= 20)

@@ -3268,6 +3268,17 @@ impl Assistant {
                 sights.next_draw(&pos)
             }
             Step::MyMove => {
+                // A mazzo finito la mia risposta nascosta si registra senza completare da sola
+                // l'ultima presa (`enter` lo farebbe): vedi `my_reply_closed_at_deck_end`.
+                if sights.next_my_play(&pos, scene).is_none() {
+                    if let Some(c) = sights.my_reply_closed_at_deck_end(&pos, scene) {
+                        let entered = self.record_entered_card(c);
+                        if entered {
+                            self.vision.last = None;
+                        }
+                        return entered;
+                    }
+                }
                 // Dopo una ripartenza a tavolo vuoto si era supposto che aprissi io: se in tavola
                 // compare una carta che non è mia, apre l'avversario.
                 if let Some(f) = self.vision.guessed_leader.filter(|_| pos.table.is_none()) {
@@ -5679,6 +5690,21 @@ impl Sightings {
     /// La mia carta sparita dalla mano mentre al suo posto è arrivata la pescata (o, a mazzo
     /// finito, la mano si è accorciata).
     fn played_from_hand(&self, pos: &Position, scene: &Scene) -> Option<Card> {
+        self.played_from_hand_closing(pos, scene, false)
+    }
+
+    /// Apriva l'avversario, a mazzo finito: la sua carta è sparita dal tavolo con la mia parte
+    /// vuota e dalla mano manca una carta sola, che è la mia risposta (vedi `played_from_hand`),
+    /// senza aspettare le otto letture. La registra il chiamante senza completare da solo l'ultima
+    /// presa, così all'ultimo turno il consiglio resta sulla presa 20 come quando la risposta si vede.
+    fn my_reply_closed_at_deck_end(&self, pos: &Position, scene: &Scene) -> Option<Card> {
+        if pos.deck_len != 0 || switched_off("SENZA_LAG_RISPOSTA_MAZZO_FINITO") || self.played_from_hand(pos, scene).is_some() {
+            return None;
+        }
+        self.played_from_hand_closing(pos, scene, true)
+    }
+
+    fn played_from_hand_closing(&self, pos: &Position, scene: &Scene, close: bool) -> Option<Card> {
         // Le ultime due letture sicure della mano, recenti (una lettura di tanto tempo fa non dice
         // com'è la mano adesso), dicono la stessa cosa.
         let [.., (fa, a), (fb, b)] = self.full_hands.as_slice() else { return None };
@@ -5710,7 +5736,7 @@ impl Sightings {
             // nasconde la risposta lascia il tavolo vuoto per poco, poi apro la presa dopo e la mia
             // apertura diventava la risposta, con le due giocate scambiate e i punti sbagliati.)
             [c] if fits && (new == 1 || self.hand[*c as usize].last + 8 <= self.frame
-                || (new == 0 && self.lead_closed_by_reply(pos, scene, &missing))) => Some(*c),
+                || (close && new == 0 && self.lead_closed_by_reply(pos, scene, &missing))) => Some(*c),
             _ => None,
         }
     }

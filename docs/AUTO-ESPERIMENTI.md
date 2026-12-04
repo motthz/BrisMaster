@@ -595,6 +595,14 @@ due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
   chiamata in `advance_inner` quando `next_my_play` non trova niente, e registra la risposta con
   `record_entered_card` senza `auto_fill`. La sessione torna identica alla 0.7.0.10; riserva 4/4;
   banco finale e banco dei lag identici al giro prima (numeri sopra).
+- Il terzo giro ha trovato `TinyTableBare` seme 2: sul tavolo piccolo la mia apertura della presa 18
+  si è letta una volta sola e poi il tavolo è sembrato vuoto per tre letture; la regola sulla
+  risposta avversaria nascosta scattava e scambiava le giocate dell'avversario delle prese 18 e 19.
+  Ora la regola vuole la mia apertura vista almeno due volte e il tavolo vuoto per almeno due
+  letture di fila (`settled_empty_table`). Verificato in locale contro la 0.7.0.10 costruita da
+  main: le 33 sessioni del confronto senza peggioramenti, riserva 4/4, banco finale e banco dei lag
+  identici al giro prima. Lezione per i prossimi cicli: prima di aprire la PR, far girare in locale
+  `run_recognition_matrix` (o almeno le sessioni) contro la release precedente.
 
 **Cosa resta (prossimi cicli, temi vari).**
 - Lag nel finale ancora aperti nel banco finale (40 casi): `19:ReplyAndDraw` (13, risposta e tavolo

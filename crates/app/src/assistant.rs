@@ -4916,6 +4916,10 @@ struct Sightings {
     frame: u64,
     manual_zones: [Option<[f32; 4]>; 4],
     last_empty_table: u64,
+    /// Inizio dell'ultimo tratto di almeno due letture di fila con il tavolo vuoto (una lettura
+    /// vuota sola può essere una lettura mancata su un tavolo piccolo, non una presa chiusa).
+    settled_empty_table: u64,
+    empty_run: u32,
     /// Carte in tavola che l'utente ha detto sbagliate: la stessa lettura sbagliata (la presa di
     /// prima ancora in tavola) non le fa tornare "viste in tavola", se non si vedono chiaramente.
     doubted_table: Vec<Card>,
@@ -5020,6 +5024,10 @@ impl Sightings {
         }
         let table: Vec<&CardView> = [&scene.opp_slot, &scene.my_slot].into_iter().flatten().collect();
         if table.is_empty() {
+            self.empty_run = if self.last_empty_table + 1 == f { self.empty_run + 1 } else { 1 };
+            if self.empty_run == 2 {
+                self.settled_empty_table = self.last_empty_table;
+            }
             self.last_empty_table = f;
             for c in self.closes.iter_mut().filter(|c| c.1 == 0 && f >= c.0) {
                 c.1 = f;
@@ -5331,7 +5339,9 @@ impl Sightings {
             return None;
         }
         let since = if ended { self.last_empty_table.max(gone.last) } else { gone.last };
-        let drawn = (ended && self.last_empty_table > gone.last) || (!ended && (0..40u8).any(|c| {
+        // (A mazzo finito la mia apertura deve essersi vista più di una volta: su un tavolo piccolo
+        // una carta letta una volta sola e poi persa per qualche lettura non prova la presa chiusa.)
+        let drawn = (ended && gone.count >= 2 && self.settled_empty_table > gone.last) || (!ended && (0..40u8).any(|c| {
             c != lead && !pos.played.contains(c) && !pos.hand.contains(c) && (Some(c) != pos.trump_card) != last_draw
                 && self.in_hand(c) && self.recent(&self.hand[c as usize])
                 && self.hand[c as usize].first > gone.last && self.table[c as usize].count == 0
@@ -5795,7 +5805,7 @@ impl Sightings {
                 && !switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO"))
             .filter(|&lead| {
                 let opening = self.table[lead as usize];
-                opening.count > 0 && opening.last < self.last_empty_table && self.hand[lead as usize].last <= opening.last
+                opening.count >= 2 && opening.last < self.settled_empty_table && self.hand[lead as usize].last <= opening.last
             })
             // (Se dopo il tavolo vuoto si vede una mia carta, la presa dopo l'ho aperta io (o la
             // lettura è incerta): non si conclude niente e si fa come prima.)

@@ -430,3 +430,87 @@ posizione che ne esce non torna (mano, carte uscite, turno) non cambia niente.
   lettura con la prima presa in tavola, o a presa 2-3), senza la lettura della mano prima.
 - Finestra coperta per due prese intere (vedi ciclo 9) e rivincita con abbandono a mazzo finito.
 - Falsi positivi: elementi del sito presi per carte durante l'animazione della distribuzione.
+
+## Ciclo 11 — 2026-12-04 12:00 — esplorazione (app avviata a partita già cominciata)
+
+**Perché questo tema.** Il ciclo 10 era sul lag, il 9 sulla finestra coperta, l'8 sulle rivincite.
+Il ciclo 10 proponeva l'inizio partita visto tardi davvero: è una delle cose più comuni per chi
+gioca (si apre BrisMaster, o si preme Avvia, quando la partita sul sito è già partita) e nessun
+banco la misurava.
+
+**Banco nuovo.** `banco_avvio` (`assistant/late_start_tests.rs`, ignorato): partita completa in cui
+l'app riceve la prima cattura solo dalla presa 2, 4, 7, 10, 13, 16 o 18, con il tavolo vuoto
+(`Empty`), con l'apertura in tavola (`Lead`) o con le due carte in tavola (`Both`); prima nessuna
+cattura. Si misurano le giocate viste registrate giuste (con il numero di presa vero), le sicure
+sbagliate, le partite che arrivano a 20 prese e il consiglio dalla presa dopo l'avvio, separando i
+turni a mazzo finito (prese 18-20: lì la partita si può sapere, prima no). Variabili
+`BRIS_AVVIO_SEEDS` (default 1-4, anche `1-8`), `BRIS_AVVIO_ONLY=Lead(7)`, `BRIS_AVVIO_TRACE`,
+`BRIS_AVVIO_TUTTI`. Semi 1-8: circa 4 minuti.
+
+**Misura della 0.7.0.9 (semi 1-8, 168 partite).** Seguite 0/168, giocate viste giuste 36/3640
+(1,0%), 2697 sicure sbagliate, arrivate a 20 prese 9/168.
+
+**Cause (tracciato `BRIS_AVVIO_TRACE=1`, `DEBUG_PASSI=1`).**
+1. Senza la distribuzione l'app non può sapere a che presa è: crede di essere alla presa 1 e segue
+   bene le giocate, ma tutte con il numero di presa spostato (da qui le "sicure sbagliate": carta
+   giusta, presa sbagliata).
+2. Quando il mazzo finisce davvero l'app lo crede ancora pieno e aspetta una pescata: se l'ultima
+   pescata è la briscola e tocca a me, la briscola in mano è "impossibile" (`fix_layout` scarta la
+   lettura, `allowed` la esclude) e l'app resta in `Draw(1)` fino alla fine; se la briscola tocca
+   all'avversario, alla presa dopo non arriva nessuna pescata e l'app resta in `Draw(1)`; se
+   l'avversario gioca la briscola, `fix_layout` la sposta "sotto il mazzo" e la giocata non si vede.
+   Le ultime tre prese si perdevano sempre.
+
+**Correzione (interruttori `SENZA_MAZZO_FINITO_PRIMA`, `SENZA_MAZZO_FINITO_BRISCOLA_AVVERSARIO`).**
+`deck_end_seen` guarda la lettura grezza (prima di `fix_layout`), con tutte le carte sicure e la
+briscola non più sotto il mazzo, mentre la partita crede il mazzo pieno (`deck_len >= 2`, briscola
+di nessuno) o aspetta la mia ultima pescata:
+- in `Draw(1)` ho in mano la briscola e le due carte che la partita mi dà → prese fatte 17,
+  briscola a me;
+- in `Draw(1)` la presa dopo è cominciata senza pescata (carta dell'avversario in tavola e mano
+  uguale, o mia carta in tavola e mano con una carta in meno) → prese fatte 20 meno le mie carte,
+  briscola all'avversario;
+- in `OppMove` l'avversario ha in tavola la briscola → prese fatte 20 meno le mie carte all'inizio
+  della presa, briscola all'avversario (la sua giocata si registra subito).
+Dopo tre letture di fila `deck_ended_early` salva la posizione per Annulla, mette mazzo a zero,
+briscola a chi l'ha presa, carte dell'avversario giuste e le prese mancanti come non viste (il
+consiglio lo sa da `has_unobserved_played_cards`); se non ci sono altri buchi le prese mancanti
+sono le prime e le giocate registrate si rinumerano.
+
+**Risultato.**
+- Caso nuovo `late_start_follows_the_game_when_the_deck_runs_out` (seme 1 `Empty(7)` briscola a
+  me, seme 2 `Empty(7)` briscola all'avversario, seme 6 `Empty(7)` l'avversario gioca la briscola,
+  seme 2 `Lead(2)` la partita aspettava l'ultima pescata): fallisce con l'interruttore, passa ora.
+- Banco avvio semi 1-8: giocate viste giuste 36 → 3485 su 3640 (1,0% → 95,7%); sicure sbagliate
+  2697 → 0; arrivate a 20 prese 9 → 144 su 168; seguite 0 → 64 su 168.
+- Primo giro sul banco della finestra: 4 partite (seme 1, presa 17 coperta) peggioravano, perché
+  la rinumerazione metteva all'inizio la presa nascosta in mezzo e perché, con la briscola pescata
+  da me, apre l'avversario anche se la presa 17 non si è vista. Ora si rinumera solo se il tavolo
+  non è mai sparito dopo la scelta di chi apre (`vision.blind`, segnato in `lost_table`) e con la
+  briscola a me `leader` diventa l'avversario. Caso nuovo
+  `covered_window_on_the_last_draw_keeps_following_the_game` (seme 1 `Covered(17, 3)` e
+  `CoveredResized(17, 3, 0.75)`): fallisce con l'interruttore, passa ora.
+- Banco finestra semi 1-4: seguite 166 → 170 su 220 (75,5% → 77,3%), giocate viste giuste 7681 →
+  7785 su 8480 (90,6% → 91,8%), sicure sbagliate 344 invariate; nessuna partita peggiora (confronto
+  riga per riga). Tante partite rovinate da coperture di due prese ora arrivano almeno a 20 prese.
+- Banco rivincite semi 1-4: giocate giuste 6677 → 6707 su 6720 (99,4% → 99,8%), sicure sbagliate
+  23 → 0 (seme 3 `MidTrick(19)`, abbandono a mazzo finito: 0 → 30 giocate giuste, il caso aperto
+  del ciclo 8). Partite B intatte invariate (166/168).
+- Banco dei lag semi 1-4 e banco prima presa semi 1-40: identici riga per riga.
+- Test del workspace verdi su Linux (183 dell'app + gli altri crate).
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Avvio a mazzo già finito (presa 18, 24 partite): la briscola non si vede mai e l'app resta in
+  `Trump` chiedendo di scriverla. Idea: a mazzo finito senza briscola, partire con la briscola
+  ignota dedotta dal seme che taglia, o chiederla una volta sola ma seguire intanto le giocate.
+- Briscola all'avversario (72 partite, un turno ciascuna): alla presa 18 il consiglio parte ancora
+  dal mazzo pieno, perché l'unica prova è la briscola sparita da sotto il mazzo (troppo fragile da
+  sola: la briscola sotto il mazzo a volte non si legge). Idea: usare anche la sagoma del mazzo
+  (oggi `Scene` non la ha).
+- Avvio con le due carte già in tavola (`Both`, 19 partite): una delle due giocate della prima
+  presa vista finisce al giocatore sbagliato (non sicura). Estendere `reorder_first_trick` anche
+  alla prima presa vista quando non è la presa 1.
+- Prima del mazzo finito il consiglio non sa che mancano prese (1184 turni su 1680): l'app non
+  può saperlo dallo schermo. Idea concreta: alla prima lettura senza aver visto la distribuzione,
+  segnalarlo all'utente ("partita già cominciata?") o trattare le carte come forse uscite.
+- Lag a mazzo finito (prese 17-19) e finestra coperta per due prese restano aperti.

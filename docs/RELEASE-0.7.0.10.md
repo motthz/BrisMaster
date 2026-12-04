@@ -16,7 +16,7 @@ Banco nuovo dell'avvio a partita già cominciata: 8 partite, l'app comincia a gu
 
 La stessa correzione aiuta anche quando il mazzo finisce mentre la finestra del gioco è coperta o mentre si passa a una partita nuova:
 
-- Banco della finestra coperta o ridimensionata (220 partite): partite seguite 166 → 170 (75,5% → 77,3%), giocate viste giuste 7681 → 7785 su 8480 (90,6% → 91,8%); nessuna partita peggiora.
+- Banco della finestra coperta o ridimensionata (220 partite): partite seguite 166 → 170 (75,5% → 77,3%), giocate viste giuste 7681 → 7743 su 8480 (90,6% → 91,3%); nessuna partita peggiora.
 - Banco delle rivincite (168 coppie di partite): giocate giuste nella partita nuova 6677 → 6707 su 6720 (99,4% → 99,8%), sicure sbagliate 23 → 0.
 - Banco dei lag (800 partite) e banco della prima presa (80 partite): identici, riga per riga.
 

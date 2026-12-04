@@ -491,12 +491,19 @@ sono le prime e le giocate registrate si rinumerano.
   `covered_window_on_the_last_draw_keeps_following_the_game` (seme 1 `Covered(17, 3)` e
   `CoveredResized(17, 3, 0.75)`): fallisce con l'interruttore, passa ora.
 - Banco finestra semi 1-4: seguite 166 → 170 su 220 (75,5% → 77,3%), giocate viste giuste 7681 →
-  7785 su 8480 (90,6% → 91,8%), sicure sbagliate 344 invariate; nessuna partita peggiora (confronto
+  7743 su 8480 (90,6% → 91,3%), sicure sbagliate 344 invariate; nessuna partita peggiora (confronto
   riga per riga). Tante partite rovinate da coperture di due prese ora arrivano almeno a 20 prese.
 - Banco rivincite semi 1-4: giocate giuste 6677 → 6707 su 6720 (99,4% → 99,8%), sicure sbagliate
   23 → 0 (seme 3 `MidTrick(19)`, abbandono a mazzo finito: 0 → 30 giocate giuste, il caso aperto
   del ciclo 8). Partite B intatte invariate (166/168).
 - Banco dei lag semi 1-4 e banco prima presa semi 1-40: identici riga per riga.
+- Il confronto della CI ha trovato un peggioramento nella sessione `01-release-624` (seme 1,
+  `Interrupted`): la partita era già stata ripresa due volte dopo dei buchi (`vision.gaps`), con 12
+  giocate sbagliate, e alla presa 18 il mazzo finito rimetteva in corsa il consiglio su una posizione
+  sbagliata (`ready_with_wrong_position` 13 → 14), dove prima restava fermo. Ora `deck_ended_early`
+  non fa niente se la partita ha già dei buchi ricostruiti: quel caso torna identico alla 0.7.0.9
+  (riprodotto e verificato in locale con `compare_session_games`, 22 casi della sessione, nessun
+  peggioramento). Le misure sopra sono quelle dopo questa restrizione.
 - Test del workspace verdi su Linux (183 dell'app + gli altri crate).
 
 **Cosa resta (prossimi cicli, temi vari).**

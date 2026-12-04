@@ -2534,14 +2534,17 @@ impl Assistant {
     fn deck_ended_early(&mut self, done: u8, owner: u8) -> bool {
         let pos = self.pos;
         let Some(trump) = pos.trump_card else { return false };
-        if done <= pos.tricks || done > 18 || (pos.table.is_some() && pos.leader != ME) {
+        // (Se la partita è già stata ripresa dopo dei buchi, la posizione ricostruita non è
+        // affidabile: meglio aspettare che rimettere in corsa il consiglio su una posizione forse
+        // sbagliata.)
+        if done <= pos.tricks || done > 18 || (pos.table.is_some() && pos.leader != ME) || !self.vision.gaps.is_empty() {
             return false;
         }
         let missing = done - pos.tricks;
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         // (Solo se l'app ha visto il tavolo senza interruzioni da quando la partita è cominciata
         // per lei: con un tratto al buio le prese mancanti possono stare lì.)
-        if self.vision.gaps.is_empty() && !self.vision.blind {
+        if !self.vision.blind {
             for event in &mut self.rec.events {
                 if let Event::Giocata { presa, .. } = event {
                     *presa += missing;

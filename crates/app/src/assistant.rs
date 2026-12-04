@@ -424,6 +424,12 @@ struct Vision {
     new_deal: u32,
     /// Letture di fila con le carte in vista ma senza la briscola.
     no_trump: u32,
+    /// Letture di fila che mostrano il mazzo finito mentre la partita lo crede ancora pieno
+    /// (vedi `deck_end_seen`).
+    early_end: u32,
+    /// In questa partita, dopo la scelta di chi apre, il tavolo non si è visto per qualche
+    /// lettura (finestra coperta, altra scheda): delle prese possono mancare in mezzo.
+    blind: bool,
     /// Le carte viste finora in questa partita, in mano e in tavola: la partita si ricostruisce da
     /// qui, qualunque sia la velocità del sito e il posto in cui disegna le carte.
     sightings: Sightings,
@@ -1389,6 +1395,9 @@ impl Assistant {
         self.vision.away += 1;
         if self.vision.away >= 3 {
             self.vision.gap = true;
+            if !matches!(self.pos.step(), Step::Trump | Step::First) {
+                self.vision.blind = true;
+            }
         }
     }
 
@@ -1460,6 +1469,24 @@ impl Assistant {
             }
         } else {
             self.vision.unseen_opp = 0;
+        }
+        // L'app ha cominciato a guardare a partita già avviata: il mazzo è finito ma la partita lo
+        // crede ancora pieno e aspetta una pescata. Si contano le prese mai viste.
+        if let Some((done, owner)) = self.deck_end_seen(scene) {
+            self.vision.early_end += tick;
+            if self.vision.early_end >= 3 && self.deck_ended_early(done, owner) {
+                self.vision.early_end = 0;
+                // (La briscola che l'avversario ha in tavola, letta con sicurezza in tutte queste
+                // letture, è la sua giocata: si registra subito, prima che la presa si chiuda.)
+                let trump = self.pos.trump_card;
+                let theirs = scene.opp_slot.as_ref().and_then(|v| v.best(CardSet::FULL)).map(|b| b.0);
+                if self.pos.step() == Step::OppMove && theirs.is_some() && theirs == trump {
+                    let crop = scene.opp_slot.as_ref().map(|v| (v.img.clone(), v.vis));
+                    self.record_entry(theirs.unwrap(), true, true, crop);
+                }
+            }
+        } else {
+            self.vision.early_end = 0;
         }
         let fixed = self.fix_layout(scene).map(|mut fixed| {
             crate::vision::zones::enforce(&mut fixed);
@@ -2414,6 +2441,139 @@ impl Assistant {
         let missing = pos.hand.iter().filter(|c| !sure.contains(c)).count();
         let new = sure.iter().filter(|&&c| !pos.hand.contains(c)).count();
         missing >= 1 && new >= missing + pending as usize
+    }
+
+    /// Il mazzo è finito ma la partita lo crede ancora pieno e aspetta una pescata. Succede quando
+    /// l'app ha cominciato a guardare a partita già avviata (o ha perso delle prese senza
+    /// accorgersene). Lo dice la lettura grezza, con tutte le carte lette con sicurezza e la
+    /// briscola non più sotto il mazzo:
+    /// - in mano mia c'è la briscola insieme alle due carte che la partita mi dà: l'ultima
+    ///   pescata, la briscola, è toccata a me (l'avversario ha vinto la presa 17);
+    /// - oppure la presa dopo è già cominciata senza pescata: in mano ho solo le carte che la
+    ///   partita mi dà (meno quella che ho appena giocato), cioè la briscola l'ha presa
+    ///   l'avversario e io la pescata l'avevo già fatta.
+    /// Restituisce le prese fatte davvero e chi ha la briscola.
+    fn deck_end_seen(&self, scene: &Scene) -> Option<(u8, u8)> {
+        if switched_off("SENZA_MAZZO_FINITO_PRIMA") {
+            return None;
+        }
+        let pos = &self.pos;
+        let trump = pos.trump_card?;
+        if pos.played.contains(trump) || pos.hand.contains(trump) {
+            return None;
+        }
+        // La partita crede la briscola ancora sotto il mazzo, oppure aspetta la mia ultima pescata
+        // (la briscola all'avversario).
+        let full = pos.deck_len >= 2 && pos.trump_card_owner.is_none();
+        let last_draw = pos.deck_len == 0 && pos.trump_card_owner == Some(OPP) && pos.step() == Step::Draw(1);
+        if !full && !last_draw {
+            return None;
+        }
+        let sure = |v: &CardView| v.best(CardSet::FULL).filter(|b| b.1 >= AUTO_MARGIN).map(|b| b.0);
+        // (La briscola ancora al suo posto, anche letta male, vuol dire che il mazzo c'è.)
+        if scene.trump.as_ref().is_some_and(|v| v.best(CardSet::FULL).is_some_and(|b| b.0 == trump)) {
+            return None;
+        }
+        let hand: Vec<Card> = scene.hand.iter().filter_map(sure).collect();
+        if hand.len() != scene.hand.len() {
+            return None;
+        }
+        let mine = scene.my_slot.as_ref().map(sure);
+        let theirs = scene.opp_slot.as_ref().map(sure);
+        if mine == Some(None) || theirs == Some(None) {
+            return None;
+        }
+        let (mine, theirs) = (mine.flatten(), theirs.flatten());
+        // L'avversario gioca la briscola che la partita crede ancora sotto il mazzo: l'ha pescata
+        // lui. (Le prese fatte si contano dalle mie carte all'inizio di questa presa.)
+        if full && pos.step() == Step::OppMove && theirs == Some(trump) && !hand.contains(&trump)
+            && !switched_off("SENZA_MAZZO_FINITO_BRISCOLA_AVVERSARIO")
+        {
+            let at_start = pos.hand.len() as u8 + u8::from(pos.table.is_some());
+            let mine_ok = match (pos.table, mine) {
+                (Some(t), Some(m)) => t == m,
+                (None, None) => true,
+                _ => false,
+            };
+            let held = hand.len() == pos.hand.len() as usize && hand.iter().all(|&c| pos.hand.contains(c));
+            return (mine_ok && held && (1..=3).contains(&at_start)).then(|| (20 - at_start, OPP));
+        }
+        if pos.step() != Step::Draw(1) || pos.hand.len() != 2 {
+            return None;
+        }
+        let opp_ok = |c: Card| !pos.hand.contains(c) && (c == trump || pos.allowed().contains(c));
+        // La briscola pescata da me.
+        if full && hand.len() == 3 && hand.contains(&trump) && mine.is_none()
+            && hand.iter().filter(|&&c| c != trump).all(|&c| pos.hand.contains(c))
+            && theirs.is_none_or(|c| c != trump && opp_ok(c))
+        {
+            return Some((17, ME));
+        }
+        if switched_off("SENZA_MAZZO_FINITO_BRISCOLA_AVVERSARIO") || hand.contains(&trump) {
+            return None;
+        }
+        // Nessuna pescata e la presa dopo è cominciata: la briscola è dell'avversario.
+        let held = |cards: &[Card]| cards.len() == hand.len() && cards.iter().all(|c| hand.contains(c));
+        let rest: Vec<Card> = pos.hand.iter().filter(|&c| Some(c) != mine).collect();
+        let started = match (mine, theirs) {
+            (None, Some(c)) => opp_ok(c) && held(&rest),
+            (Some(m), None) => pos.hand.contains(m) && held(&rest),
+            _ => false,
+        };
+        // (Si conta dalla mano all'inizio di questa presa: a mazzo finito alla presa t ognuno ha
+        // 21 - t carte.)
+        started.then(|| (20 - pos.hand.len() as u8, OPP))
+    }
+
+    /// Il mazzo è finito prima di quanto credeva la partita (vedi `deck_end_seen`): le prese
+    /// fatte sono `done`, quelle che mancano non si sono viste. Si mette il mazzo a zero, la
+    /// briscola a chi l'ha presa e le prese mancanti come prese non viste; se la partita non ha
+    /// altri buchi e il tavolo si è sempre visto le prese mancanti sono le prime (l'app ha
+    /// cominciato a guardare tardi) e le giocate viste si rinumerano. Punti e carte uscite di quelle prese restano ignoti (il
+    /// consiglio lo sa).
+    fn deck_ended_early(&mut self, done: u8, owner: u8) -> bool {
+        let pos = self.pos;
+        let Some(trump) = pos.trump_card else { return false };
+        // (Se la partita è già stata ripresa dopo dei buchi, la posizione ricostruita non è
+        // affidabile: meglio aspettare che rimettere in corsa il consiglio su una posizione forse
+        // sbagliata.)
+        if done <= pos.tricks || done > 18 || (pos.table.is_some() && pos.leader != ME) || !self.vision.gaps.is_empty() {
+            return false;
+        }
+        let missing = done - pos.tricks;
+        self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
+        // (Solo se l'app ha visto il tavolo senza interruzioni da quando la partita è cominciata
+        // per lei: con un tratto al buio le prese mancanti possono stare lì.)
+        if !self.vision.blind {
+            for event in &mut self.rec.events {
+                if let Event::Giocata { presa, .. } = event {
+                    *presa += missing;
+                }
+            }
+        }
+        self.vision.gaps.push(self.history.len() - 1);
+        self.pos.tricks = done;
+        self.pos.deck_len = 0;
+        self.pos.to_draw = 0;
+        if owner == ME {
+            // L'ultima pescata, la briscola, va a chi ha perso la presa: la presa 17 l'ha vinta
+            // l'avversario, e apre lui (anche se la presa 17 non si è vista).
+            self.pos.hand.insert(trump);
+            self.pos.leader = OPP;
+        }
+        // (Se ho aperto io la presa in corso l'avversario ha una carta in più di me.)
+        self.pos.opp_hand_len = self.pos.hand.len() as u8 + u8::from(self.pos.table.is_some());
+        self.pos.trump_card_owner = Some(owner);
+        // (Le carte viste finora restano: la carta in tavola che ha fatto capire il mazzo finito,
+        // per esempio la briscola giocata dall'avversario, si registra subito.)
+        self.vision.gap = false;
+        self.rec.write(&self.pos);
+        self.changed();
+        self.vision.last = None;
+        self.vision.status = format!(
+            "Mazzo finito: {missing} prese erano state giocate senza che le vedessi (punti e carte uscite di quelle prese non li so)"
+        );
+        true
     }
 
     fn resync_with(&mut self, scene: &Scene, free: bool, forced: bool) -> bool {
@@ -5715,6 +5875,9 @@ mod window_tests;
 
 #[cfg(test)]
 mod first_trick_tests;
+
+#[cfg(test)]
+mod late_start_tests;
 
 #[cfg(test)]
 mod tests {

@@ -3311,8 +3311,12 @@ impl Assistant {
         if cfg!(test) && std::env::var_os("DEBUG_PASSI").is_some() {
             eprintln!("PASSO f{} {:?} evento {:?}", sights.frame, pos.step(), event.map(|e| (cards::short(e.0), e.1)));
         }
+        let deduced = (event.is_none() && pos.step() == Step::OppMove)
+            .then(|| self.vision.sightings.hidden_reply_at_deck_end(&pos)).flatten();
         let (card, sure) = if let Some(e) = event {
             e
+        } else if let Some(r) = deduced {
+            (r, true)
         } else {
             // La carta dell'avversario non si è vista, ma la partita è andata avanti: in mano ho
             // una carta nuova (la presa è chiusa), o se apriva lui ho già risposto con una mia
@@ -5270,8 +5274,37 @@ impl Sightings {
     /// vede più in tavola, in mano c'è una carta nuova comparsa dopo (la pescata) e dalla parte
     /// dell'avversario c'è da sola una carta comparsa anche lei dopo: l'avversario ha vinto la
     /// presa e ha già aperto quella dopo. Da quale lettura si vede la sua apertura.
+    /// A mazzo finito, ho aperto io, un lag ha nascosto la risposta dell'avversario e lui ha già
+    /// aperto la presa dopo (`opp_lead_after_lag_seen`). Le sue carte sono tutte note (quelle non
+    /// ancora uscite): la risposta è l'unica, fra le altre, con cui la presa è sua.
+    fn hidden_reply_at_deck_end(&self, pos: &Position) -> Option<Card> {
+        if pos.deck_len != 0 || pos.leader != ME || switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO") {
+            return None;
+        }
+        let first = self.opp_lead_after_lag_seen(pos)?;
+        let (lead, trump) = (pos.table?, pos.trump_card?);
+        let allowed = pos.allowed();
+        if allowed.len() != pos.hand.len() + 1 {
+            return None;
+        }
+        let next: Vec<Card> = allowed.iter().filter(|&c| self.their_side[c as usize].first == first && self.their_side[c as usize].count > 0).collect();
+        let [next] = next.as_slice() else { return None };
+        let replies: Vec<Card> = allowed.iter().filter(|&r| r != *next && cards::beats(r, lead, cards::suit(trump))).collect();
+        match replies.as_slice() {
+            [r] => Some(*r),
+            _ => None,
+        }
+    }
+
     fn opp_lead_after_lag_seen(&self, pos: &Position) -> Option<u64> {
-        if switched_off("SENZA_LAG_APERTURA_AVVERSARIA") || pos.leader != ME || pos.deck_len <= 2 {
+        // (All'ultima pescata, mazzo con due carte, chi perde la presa prende la briscola: se
+        // l'avversario ha vinto io ho in mano proprio la briscola, comparsa dopo la mia apertura.
+        // Prima a mazzo quasi finito si chiedeva la risposta e le ultime prese si perdevano.)
+        let last_draw = pos.deck_len == 2 && !switched_off("SENZA_LAG_APERTURA_ULTIMA_PESCATA");
+        // (A mazzo finito non si pesca: la prova che la presa è chiusa è il tavolo visto vuoto
+        // dopo la mia apertura; la carta dell'avversario comparsa dopo apre la presa seguente.)
+        let ended = pos.deck_len == 0 && !switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO");
+        if switched_off("SENZA_LAG_APERTURA_AVVERSARIA") || pos.leader != ME || (pos.deck_len <= 2 && !last_draw && !ended) {
             return None;
         }
         let lead = pos.table?;
@@ -5279,11 +5312,12 @@ impl Sightings {
         if gone.count == 0 || self.hand[lead as usize].last > gone.last || gone.last + 2 > self.frame {
             return None;
         }
-        let drawn = (0..40u8).any(|c| {
-            c != lead && !pos.played.contains(c) && !pos.hand.contains(c) && Some(c) != pos.trump_card
+        let since = if ended { self.last_empty_table.max(gone.last) } else { gone.last };
+        let drawn = (ended && self.last_empty_table > gone.last) || (!ended && (0..40u8).any(|c| {
+            c != lead && !pos.played.contains(c) && !pos.hand.contains(c) && (Some(c) != pos.trump_card) != last_draw
                 && self.in_hand(c) && self.recent(&self.hand[c as usize])
                 && self.hand[c as usize].first > gone.last && self.table[c as usize].count == 0
-        });
+        }));
         if !drawn {
             return None;
         }
@@ -5293,7 +5327,7 @@ impl Sightings {
                 allowed.contains(c) && !pos.hand.contains(c) && self.hand[c as usize].count == 0
                     && self.their_side[c as usize].count >= 1 && self.my_side[c as usize].count == 0
                     && self.their_side[c as usize].margin >= AUTO_MARGIN
-                    && self.their_side[c as usize].first > gone.last
+                    && self.their_side[c as usize].first > since
                     && self.recent(&self.their_side[c as usize])
             })
             .map(|c| self.their_side[c as usize].first)
@@ -5623,7 +5657,10 @@ impl Sightings {
     /// tavolo non c'è niente: la presa si è chiusa e la mia risposta è l'unica carta sparita dalla
     /// mano, vista in mano più volte con sicurezza (una lettura sola potrebbe essere sbagliata).
     fn lead_closed_by_reply(&self, pos: &Position, scene: &Scene, missing: &[Card]) -> bool {
-        if switched_off("SENZA_LAG_RISPOSTA_SOMIGLIANTE") || pos.leader != OPP || pos.deck_len < 2 || scene.my_slot.is_some() {
+        // (Anche a mazzo finito: la mano si accorcia e basta, ma la sua carta sparita dal tavolo
+        // con la mia parte vuota dice lo stesso che la presa si è chiusa.)
+        let deck_ok = pos.deck_len >= 2 || (pos.deck_len == 0 && !switched_off("SENZA_LAG_RISPOSTA_MAZZO_FINITO"));
+        if switched_off("SENZA_LAG_RISPOSTA_SOMIGLIANTE") || pos.leader != OPP || !deck_ok || scene.my_slot.is_some() {
             return false;
         }
         let (Some(lead), [mine]) = (pos.table, missing) else { return false };
@@ -5661,7 +5698,12 @@ impl Sightings {
         match missing.as_slice() {
             // (A mazzo finito la mano si accorcia e basta: prima di dire che la carta è uscita
             // deve mancare da un po', perché una carta coperta dalle altre torna a vedersi.)
-            [c] if fits && (new == 1 || self.hand[*c as usize].last + 8 <= self.frame) => Some(*c),
+            // (Se apriva l'avversario e la sua carta è sparita dal tavolo senza che dalla mia parte
+            // si veda niente, la presa si è chiusa: non serve aspettare. Un lag a mazzo finito che
+            // nasconde la risposta lascia il tavolo vuoto per poco, poi apro la presa dopo e la mia
+            // apertura diventava la risposta, con le due giocate scambiate e i punti sbagliati.)
+            [c] if fits && (new == 1 || self.hand[*c as usize].last + 8 <= self.frame
+                || (new == 0 && self.lead_closed_by_reply(pos, scene, &missing))) => Some(*c),
             _ => None,
         }
     }
@@ -5713,8 +5755,19 @@ impl Sightings {
                     && self.hand[card as usize].last < sight.first
                     && self.their_side[card as usize].count == 0).then_some(sight.first)
             }).min());
+        // A mazzo finito, ho aperto io, la mia carta è sparita e il tavolo si è visto vuoto: la
+        // presa è chiusa e una carta dell'avversario comparsa dopo apre la presa seguente (un lag
+        // ha nascosto la sua risposta). Prima diventava la risposta, sicura e sbagliata.
+        let closed = pos.table.filter(|_| pos.deck_len == 0 && pos.leader == ME
+                && !switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO"))
+            .filter(|&lead| {
+                let opening = self.table[lead as usize];
+                opening.count > 0 && opening.last < self.last_empty_table && self.hand[lead as usize].last <= opening.last
+            })
+            .map(|_| self.last_empty_table);
         let candidates = (0..40u8)
             .filter(|&c| allowed.contains(c) && !self.in_hand(c) && !skip(c) && !self.before_clear(&self.opp_sight(c)))
+            .filter(|&c| closed.is_none_or(|f| self.opp_sight(c).first < f))
             .filter(|&c| cut.is_none_or(|f| self.opp_sight(c).first < f))
             .filter(|&c| my_next.is_none_or(|f| self.opp_sight(c).first < f))
             .filter(|&c| after_clear.is_none_or(|f| self.opp_sight(c).first < f));
@@ -5878,6 +5931,9 @@ mod first_trick_tests;
 
 #[cfg(test)]
 mod late_start_tests;
+
+#[cfg(test)]
+mod endgame_lag_tests;
 
 #[cfg(test)]
 mod tests {

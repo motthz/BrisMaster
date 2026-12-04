@@ -521,3 +521,67 @@ sono le prime e le giocate registrate si rinumerano.
   può saperlo dallo schermo. Idea concreta: alla prima lettura senza aver visto la distribuzione,
   segnalarlo all'utente ("partita già cominciata?") o trattare le carte come forse uscite.
 - Lag a mazzo finito (prese 17-19) e finestra coperta per due prese restano aperti.
+
+## Ciclo 12 — 2026-12-04 18:00 — consolidamento (lag nel finale, prese 17-20)
+
+**Perché questo tema.** Il ciclo 11 era un'esplorazione sull'avvio a partita cominciata, il 10 sul
+lag (non due di fila). Nel banco dei lag rimisurato sulla 0.7.0.10 (semi 1-4, 767/800 intatte) 23
+dei 33 casi rovinati erano nelle prese 17-19, in tutti e quattro i semi: proprio il finale, dove le
+carte dell'avversario si sanno tutte e il consiglio diventa esatto, quindi dove una giocata
+scambiata fa più danno. I casi del diario (seme 1 prese 17-19) erano solo una parte.
+
+**Banco nuovo.** `banco_lag_finale` (`assistant/endgame_lag_tests.rs`, ignorato): lo stesso
+simulatore del banco dei lag (`lag_game`), solo sulle prese 17-20 ma su 16 partite (40 lag per
+partita, 640 in tutto). Variabili `BRIS_FINALE_SEEDS` (default 1-16), `BRIS_FINALE_TUTTI`. Diviso in
+due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
+
+**Misura della 0.7.0.10.** Intatte 558/640 (87,2%), punti giusti 584/640, giocate giuste
+25400/25600, sicure sbagliate 46.
+
+**Cause (tracciato `BRIS_LAG_TRACE=1`, `DEBUG_PASSI=1`).**
+1. Apre l'avversario, il lag nasconde la mia risposta a mazzo finito: la mano si accorcia e basta,
+   e `played_from_hand` aspettava 8 letture prima di dire che la carta sparita era la risposta
+   (`lead_closed_by_reply` valeva solo con `deck_len >= 2`). Il tavolo vuoto dura 4 letture, poi
+   apro la presa dopo: la mia apertura diventava la risposta (due giocate scambiate, punti sbagliati).
+2. Apro io, il lag nasconde la risposta dell'avversario a mazzo finito; lui vince e apre la presa
+   dopo. `next_opp_play` prendeva la sua apertura, comparsa dopo il tavolo vuoto, per la risposta
+   (sicura e sbagliata). `opp_lead_after_lag_seen` valeva solo con il mazzo ancora pieno (prova:
+   la pescata) e `resync_from` a mazzo finito non riparte.
+3. Presa 17 (ultima pescata), lag su risposta e pescata, l'avversario vince e apre la 18: la mia
+   pescata è la briscola, che `opp_lead_after_lag_seen` escludeva (e `deck_len <= 2` lo spegneva):
+   si chiedeva la risposta e si perdevano le prese 17-19.
+
+**Correzioni (interruttori).**
+- `SENZA_LAG_RISPOSTA_MAZZO_FINITO`: `lead_closed_by_reply` vale anche con `deck_len == 0`, e in
+  `played_from_hand` chiude la presa subito (senza le 8 letture) quando la mano si è solo accorciata.
+- `SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO`: in `next_opp_play_skipping`, a mazzo finito con la
+  mia apertura sparita prima di un tavolo vuoto, una carta dell'avversario vista dopo non è la
+  risposta. `opp_lead_after_lag_seen` a mazzo finito usa il tavolo vuoto come prova della presa
+  chiusa; `hidden_reply_at_deck_end` ricava la risposta: fra le carte non uscite (tutte sue)
+  tolta la sua apertura, l'unica con cui la presa è sua. Se non è unica non fa niente.
+- `SENZA_LAG_APERTURA_ULTIMA_PESCATA`: con `deck_len == 2` la pescata che prova la presa chiusa è
+  proprio la briscola comparsa nella mia mano; si riparte con `resync_from` come a mazzo pieno.
+
+**Risultato.**
+- Casi nuovi `endgame_lag_hiding_my_reply_does_not_swap_the_last_plays` (seme 1 presa 19, schermo
+  fermo e catture saltate, e presa 18 con il tavolo vuoto nascosto),
+  `endgame_lag_hiding_the_opponent_reply_keeps_his_next_lead` (seme 2 presa 19) e
+  `endgame_lag_on_the_last_draw_keeps_the_final_tricks` (seme 1 presa 17): falliscono con gli
+  interruttori, passano ora.
+- Banco finale (640): intatte 558 → 600 (87,2% → 93,8%), punti giusti 584 → 613 (91,3% → 95,8%),
+  giocate giuste 25400 → 25502 su 25600, sicure sbagliate 46 → 19. 42 casi risolti, nessuno peggiora
+  (confronto riga per riga).
+- Banco dei lag semi 1-4: intatte 767 → 778 su 800 (95,9% → 97,3%), giocate giuste 31945 → 31970,
+  sicure sbagliate 12 → 5; nessuna riga peggiora (seme 4 `18:ReplyAndDraw` migliora senza guarire).
+- Banco finestra semi 1-4: seguite 170/220 invariate, giocate viste giuste 7743 → 7745, sicure
+  sbagliate 344 → 342. Banco avvio semi 1-8: identico (64/168, 3485/3640).
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Lag nel finale ancora aperti nel banco finale (40 casi): `19:ReplyAndDraw` (13, risposta e tavolo
+  vuoto nascosti: non c'è mai un tavolo vuoto che separi le prese, due giocate scambiate) e
+  `18:ReplyAndDraw` (9); `19:Reply` semi 9, 11, 15 (l'app si ferma a 18 prese: c'era già prima);
+  seme 15 `18:Reply`. Idea per `ReplyAndDraw` a mazzo finito: con la mano accorciata di una carta e
+  le carte dell'avversario note, la sequenza delle due prese è una sola (provare con
+  `CatchUpSearch`). Non prima di un ciclo su un altro tema.
+- Altri temi (prossimo ciclo, esplorazione): falsi positivi del sito durante la distribuzione;
+  finestra coperta per due prese; avvio a mazzo già finito senza briscola visibile.

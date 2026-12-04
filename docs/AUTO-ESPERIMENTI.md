@@ -377,3 +377,56 @@ pescata attesa (`pos.to_draw`) non conta più come presa fatta.
   chiude dopo una finestra tornata a un'altra grandezza).
 - Lag (tocca di nuovo dal prossimo ciclo): mazzo finito, prese 18-20, e seme 1 presa 9.
 - Rivincita: abbandono a mazzo finito con un'apertura in tavola (seme 3 `MidTrick(19)`).
+
+## Ciclo 10 — 2026-12-04 06:00 — consolidamento (lag: prima presa vista tutta insieme)
+
+**Perché questo tema.** Il ciclo 9 era un'esplorazione sulla finestra coperta, il ciclo 8 sulle
+rivincite: tocca di nuovo al lag (uno solo di fila). Nel banco dei lag rimisurato sulla 0.7.0.8 il
+caso più dannoso non era a mazzo finito ma all'inizio: seme 1 `1:Lead:0` (schermo fermo e catture
+saltate), 40/40 giocate giuste ma punti sbagliati e **16 turni su 20 con il consiglio calcolato su
+una posizione sbagliata**. È la partita intera rovinata per chi gioca, senza che nessuna giocata
+risulti sbagliata. Succede anche, fuori dal banco, quando l'app comincia a guardare un attimo dopo
+la prima carta.
+
+**Misura della 0.7.0.8.** Banco dei lag semi 1-4: 765/800 intatte (95,6%), 31945/32000 giocate
+giuste. Banco nuovo `banco_prima_presa` (`assistant/first_trick_tests.rs`, ignorato; variabili
+`BRIS_PRIMA_SEEDS=1-40`, `BRIS_PRIMA_TUTTI`): apertura della prima presa mai vista nei semi 1-40,
+schermo fermo e catture saltate, 80 partite. Intatte 68/80 (85,0%), punti giusti 68/80, giocate
+giuste 3200/3200, turni con consiglio sbagliato 188/1600 (11,8%). Le 12 partite rovinate (semi 1,
+5, 9, 27, 33, 39) hanno tutte 15-16 turni di consiglio sbagliato.
+
+**Causa (`DEBUG_PASSI=1`, `BRIS_LAG_TRACE=1`).** La prima lettura del tavolo ha apertura e risposta
+insieme, con in mano due carte: `first_player` decide "ho aperto io" (`hand_at_first_play ==
+Some(2)`), ma con le due carte comparse nello stesso fotogramma non c'è nessuna prova. Se apriva
+l'avversario e l'ordine cambia il vincitore, l'app mi dà la presa; alla presa 2 apre lui, l'app
+resta in `MyMove`, aspetta anche la mia carta e registra la presa 2 al contrario: le giocate tornano
+(si contano per presa e giocatore), i punti no, e lo sbaglio si trascina finché per caso il
+vincitore torna giusto.
+
+**Correzione (interruttore `SENZA_PRIMA_PRESA_RIORDINATA`).** In `advance_inner`, dopo una sola
+presa e con il tavolo vuoto, se si vede aprire con sicurezza il giocatore che secondo l'app non ha
+vinto la prima presa (`next_opp_play` / `next_my_play` con il turno invertito), si chiama
+`reorder_first_trick`: solo se le due carte della prima presa sono comparse in tavola nello stesso
+fotogramma, chi apre non l'ha detto l'utente, con l'ordine invertito la prima presa la vince chi
+apre adesso e la cronologia dalla scelta di chi apre è continua. Allora si rigioca la partita da lì
+(come `correct_event`) con chi apre invertito e le due giocate della prima presa scambiate; se la
+posizione che ne esce non torna (mano, carte uscite, turno) non cambia niente.
+
+**Risultato.**
+- Caso nuovo `first_trick_seen_all_at_once_is_reordered_when_the_opponent_leads_next` (seme 1,
+  schermo fermo e catture saltate): fallisce con l'interruttore (16 turni di consiglio sbagliato,
+  punti sbagliati), passa ora.
+- Banco prima presa: intatte 68 → 80 su 80 (85,0% → 100%); turni con consiglio sbagliato 188 → 0
+  su 1600 (11,8% → 0%).
+- Banco dei lag semi 1-4: intatte 765 → 767 su 800 (95,6% → 95,9%); cambiano solo i due casi
+  `1:Lead:0` del seme 1, nessun'altra riga del banco cambia.
+- Test del workspace verdi su Linux (181 + gli altri crate).
+
+**Prossimi cicli (temi vari).**
+- Lag a mazzo finito (non prima di un ciclo su un altro tema): seme 1 prese 17-19 (`ReplyAndDraw`
+  36-38/40, `19:Reply` con due giocate scambiate), seme 1 presa 9 e seme 3 presa 13
+  (`ReplyAndDraw`, 37/40), seme 4 `1:ReplyAndDraw` (37/40).
+- Inizio partita visto tardi davvero: banco con l'app che parte a partita già cominciata (prima
+  lettura con la prima presa in tavola, o a presa 2-3), senza la lettura della mano prima.
+- Finestra coperta per due prese intere (vedi ciclo 9) e rivincita con abbandono a mazzo finito.
+- Falsi positivi: elementi del sito presi per carte durante l'animazione della distribuzione.

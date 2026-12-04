@@ -592,6 +592,90 @@ impl Assistant {
         self.changed();
     }
 
+    /// La prima presa si è vista con le due carte già in tavola insieme (l'app ha cominciato a
+    /// guardare tardi, o un lag ha nascosto l'apertura): chi aveva aperto era solo supposto. Se
+    /// all'inizio della presa 2 apre `leader_now`, che con quell'ordine non aveva vinto, la
+    /// supposizione era sbagliata: si rigioca la partita dalla scelta di chi apre, con l'ordine
+    /// della prima presa invertito. Falso (e niente cambia) se così la prima presa non la vince
+    /// `leader_now`, se chi apre l'ha detto l'utente o se le due carte non erano comparse insieme.
+    fn reorder_first_trick(&mut self, leader_now: u8) -> bool {
+        if switched_off("SENZA_PRIMA_PRESA_RIORDINATA") || self.vision.user_first.is_some() {
+            return false;
+        }
+        let pos = self.pos;
+        let [t] = self.tricks.as_slice() else { return false };
+        let t = *t;
+        if pos.tricks != 1 || pos.table.is_some() || pos.to_draw > 0 || pos.leader == leader_now || t.winner == leader_now {
+            return false;
+        }
+        let Some(trump) = pos.trump_card else { return false };
+        let s = &self.vision.sightings;
+        let (a, b) = (s.table[t.lead as usize], s.table[t.follow as usize]);
+        if a.count == 0 || b.count == 0 || a.first != b.first {
+            return false;
+        }
+        // Con l'ordine invertito apre chi aveva risposto, con la carta della risposta.
+        let winner = if cards::beats(t.lead, t.follow, cards::suit(trump)) { t.leader } else { 1 - t.leader };
+        if winner != leader_now {
+            return false;
+        }
+        // Si rigioca dalla scelta di chi apre: tutte le voci dopo devono avere il loro evento,
+        // una dopo l'altra (niente salti o sostituzioni dirette della mano in mezzo).
+        let Some(i) = self.history.iter().position(|h| matches!(self.rec.events.get(h.2), Some(Event::PrimoDiMano { .. })))
+        else {
+            return false;
+        };
+        let continuous = (i..self.history.len()).all(|k| {
+            let after = self.history.get(k + 1).map_or(self.rec.events.len(), |entry| entry.2);
+            self.history[k].2 + 1 == after
+        });
+        if !continuous {
+            return false;
+        }
+        // (carta, automatica, identificata, ritaglio, giocata)
+        let mut acts: Vec<(Card, bool, bool, Option<(Img, [f32; 2])>, bool)> = Vec::new();
+        for h in &self.history[i + 1..] {
+            match &self.rec.events[h.2] {
+                Event::Giocata { carta, identificata, ritaglio, .. } => acts.push((carta.id, h.3, *identificata, ritaglio.clone(), true)),
+                Event::Pescata { carta } | Event::Briscola { carta } => acts.push((carta.id, h.3, false, None, false)),
+                Event::PrimoDiMano { .. } => return false,
+            }
+        }
+        let Some(k) = acts.iter().position(|a| a.4) else { return false };
+        if acts[k].0 != t.lead || acts.get(k + 1).map(|a| (a.0, a.4)) != Some((t.follow, true)) {
+            return false;
+        }
+        acts.swap(k, k + 1);
+        let saved = (self.pos, self.history.clone(), self.tricks.clone(), self.rec.events.clone());
+        let recording_off = self.rec.off;
+        self.rec.off = true;
+        let (p, n, e, _) = self.history[i];
+        self.pos = p;
+        self.tricks.truncate(n);
+        self.rec.events.truncate(e);
+        self.history.truncate(i);
+        self.first_entry(1 - t.leader);
+        let mut ok = true;
+        for (card, auto, identified, crop, _) in acts {
+            if !self.record_entry(card, auto, identified, crop) {
+                ok = false;
+                break;
+            }
+        }
+        self.rec.off = recording_off;
+        ok = ok && self.pos.tricks == 1 && self.pos.leader == leader_now && self.pos.hand == pos.hand
+            && self.pos.played == pos.played && self.pos.to_draw == 0 && self.pos.table.is_none();
+        if !ok {
+            (self.pos, self.history, self.tricks, self.rec.events) = saved;
+            self.changed();
+            return false;
+        }
+        self.rec.write(&self.pos);
+        self.vision.last = None;
+        self.vision.status = format!("Prima presa corretta: aveva aperto {}", if t.leader == ME { "l'avversario" } else { "io" });
+        true
+    }
+
     /// Sostituisce la carta pescata `wrong` con `right` e riscrive la partita da quella pescata,
     /// rifacendo tutto quello che è venuto dopo. Falso (e niente cambia) se la partita non torna più,
     /// per esempio perché la carta sbagliata è già stata giocata.
@@ -2970,6 +3054,19 @@ impl Assistant {
 
     fn advance_inner(&mut self, scene: &Scene) -> bool {
         let pos = self.pos;
+        // La prima presa si era vista tutta insieme e chi l'aveva aperta era solo supposto: se
+        // all'inizio della presa 2 apre chi, con quell'ordine, non l'aveva vinta, l'ordine era al
+        // contrario (vedi `reorder_first_trick`).
+        if pos.tricks == 1 && pos.table.is_none() && self.tricks.len() == 1 && matches!(pos.step(), Step::MyMove | Step::OppMove) {
+            let other = 1 - pos.leader;
+            let mut q = pos;
+            q.leader = other;
+            let sights = &self.vision.sightings;
+            let seen = if other == OPP { sights.next_opp_play(&q, scene) } else { sights.next_my_play(&q, scene) };
+            if seen.is_some_and(|(_, sure)| sure) && self.reorder_first_trick(other) {
+                return true;
+            }
+        }
         let sights = &self.vision.sightings;
         let event = match pos.step() {
             Step::Trump | Step::Over => None,
@@ -5615,6 +5712,9 @@ mod rematch_tests;
 
 #[cfg(test)]
 mod window_tests;
+
+#[cfg(test)]
+mod first_trick_tests;
 
 #[cfg(test)]
 mod tests {

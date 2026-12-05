@@ -435,6 +435,13 @@ struct Vision {
     /// In questa partita, dopo la scelta di chi apre, il tavolo non si è visto per qualche
     /// lettura (finestra coperta, altra scheda): delle prese possono mancare in mezzo.
     blind: bool,
+    /// Le prese fatte quando il tavolo ha smesso di vedersi l'ultima volta (finestra coperta):
+    /// finché non se ne chiude un'altra la partita può avere una presa nascosta in più (vedi
+    /// `hidden_trick_before_my_lead`).
+    gap_tricks: Option<u8>,
+    /// Per ogni tratto al buio dopo la scelta di chi apre, quante giocate erano registrate
+    /// quando il tavolo ha smesso di vedersi (vedi `deck_ended_early`).
+    blind_marks: Vec<usize>,
     /// Le carte viste finora in questa partita, in mano e in tavola: la partita si ricostruisce da
     /// qui, qualunque sia la velocità del sito e il posto in cui disegna le carte.
     sightings: Sightings,
@@ -1400,8 +1407,12 @@ impl Assistant {
         self.vision.away += 1;
         if self.vision.away >= 3 {
             self.vision.gap = true;
+            self.vision.gap_tricks = Some(self.pos.tricks);
             if !matches!(self.pos.step(), Step::Trump | Step::First) {
                 self.vision.blind = true;
+                if self.vision.away == 3 {
+                    self.vision.blind_marks.push(self.rec.events.len());
+                }
             }
         }
     }
@@ -2452,6 +2463,70 @@ impl Assistant {
         missing >= 1 && new >= missing + pending as usize
     }
 
+    /// Tocca a me aprire, il tavolo era coperto (un'altra finestra davanti) da quando si è chiusa
+    /// l'ultima presa, e ora in tavola c'è, ferma e letta con sicurezza, una carta dell'avversario
+    /// dalla sua parte, con la mia parte vuota e in mano esattamente le mie tre carte. Mentre il
+    /// tavolo era coperto ho pescato, ho aperto la presa con la carta appena pescata, l'avversario
+    /// l'ha vinta e abbiamo pescato tutti e due: la mano è di nuovo quella di prima più una carta
+    /// nuova, uguale a una pescata normale, e la presa nascosta non si vedeva. Prima la carta
+    /// dell'avversario diventava la sua risposta alla mia prossima apertura e tutte le prese dopo
+    /// slittavano di una, sicure (seme 2 `Covered(5, 3)`: 14/38 giocate viste giuste). Ora la presa
+    /// nascosta si conta (le sue carte restano ignote, come per le altre prese non viste) e la carta
+    /// in tavola è l'apertura dell'avversario.
+    fn hidden_trick_before_my_lead(&mut self, scene: &Scene) -> bool {
+        if switched_off("SENZA_FINESTRA_PRESA_PRIMA_DELLA_MIA_APERTURA") || !self.vision.gap {
+            return false;
+        }
+        let pos = self.pos;
+        if pos.step() != Step::MyMove || pos.table.is_some() || pos.leader != ME
+            || self.vision.gap_tricks != Some(pos.tricks) || pos.tricks == 0 || pos.deck_len < 4
+            || pos.hand.len() != 3 || self.vision.confirm.is_some() || scene.my_slot.is_some()
+        {
+            return false;
+        }
+        let Some(trump) = pos.trump_card else { return false };
+        let sure = |v: &CardView| v.best(CardSet::FULL)
+            .filter(|(_, margin)| !v.partial && !v.recovered_outline && *margin >= AUTO_MARGIN)
+            .map(|b| b.0);
+        let hand: CardSet = scene.hand.iter().filter_map(sure).collect();
+        if scene.hand.len() != 3 || hand != pos.hand {
+            return false;
+        }
+        let Some(view) = scene.opp_slot.as_ref() else { return false };
+        let Some(t) = sure(view) else { return false };
+        if t == trump || !pos.unseen().contains(t) {
+            return false;
+        }
+        // Ferma dalla sua parte per più letture, mai vista in mano mia né dalla mia parte.
+        let sights = &self.vision.sightings;
+        let theirs = &sights.their_side[t as usize];
+        if theirs.count < 2 || theirs.last != sights.frame || sights.hand[t as usize].count > 0
+            || sights.my_side[t as usize].count > 0
+        {
+            return false;
+        }
+        let mut p = pos;
+        p.tricks += 1;
+        p.deck_len -= 2;
+        p.leader = OPP;
+        p.to_draw = 0;
+        let mut q = p;
+        if q.enter(t).is_none() {
+            return false;
+        }
+        self.vision.gaps.push(self.history.len());
+        self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
+        self.pos = p;
+        self.analysis = None;
+        let identified = theirs.count >= 2 && theirs.last == sights.frame;
+        self.record_entry(t, true, identified, Some((view.img.clone(), view.vis)));
+        self.vision.gap = false;
+        self.vision.gap_tricks = None;
+        self.vision.last = None;
+        self.vision.status = "Ripreso dopo un tratto in cui il tavolo non si vedeva: 1 presa non vista (le carte di quella presa e i punti possono non essere giusti)".into();
+        true
+    }
+
     /// Il mazzo è finito ma la partita lo crede ancora pieno e aspetta una pescata. Succede quando
     /// l'app ha cominciato a guardare a partita già avviata (o ha perso delle prese senza
     /// accorgersene). Lo dice la lettura grezza, con tutte le carte lette con sicurezza e la
@@ -2608,7 +2683,14 @@ impl Assistant {
         }
         let missing = done - pos.tricks;
         // Le giocate registrate dopo la ripresa: si spostano in avanti delle prese mancanti.
-        let after_gap = window_gap.map(|g| self.history[g].2);
+        // (Nessuna ripresa, ma un solo tratto al buio: la presa nascosta era una sola e dalla mano
+        // sembrava una pescata normale, per esempio ho pescato, aperto con la carta pescata, vinto
+        // la presa e pescato di nuovo. Le prese mancanti stanno lì, non all'inizio.)
+        let blind_gap = (self.vision.gaps.is_empty() && self.vision.blind && self.vision.blind_marks.len() == 1
+            && !switched_off("SENZA_FINESTRA_PRESA_NASCOSTA_AL_MAZZO_FINITO"))
+            .then(|| self.vision.blind_marks[0])
+            .filter(|&m| m <= self.rec.events.len());
+        let after_gap = window_gap.map(|g| self.history[g].2).or(blind_gap);
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         // (Solo se l'app ha visto il tavolo senza interruzioni da quando la partita è cominciata
         // per lei: con un tratto al buio le prese mancanti possono stare lì.)
@@ -3300,6 +3382,11 @@ impl Assistant {
             if seen.is_some_and(|(_, sure)| sure) && self.reorder_first_trick(other) {
                 return true;
             }
+        }
+        // Tocca a me aprire, ma dopo un tratto al buio apre l'avversario: si è giocata una presa
+        // intera nascosta, che dalla mano non si vede.
+        if self.hidden_trick_before_my_lead(scene) {
+            return true;
         }
         let sights = &self.vision.sightings;
         let event = match pos.step() {
@@ -6095,6 +6182,9 @@ mod last_draw_trump_tests;
 
 #[cfg(test)]
 mod site_motion_tests;
+
+#[cfg(test)]
+mod hidden_trick_lead_tests;
 
 #[cfg(test)]
 mod tests {

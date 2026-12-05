@@ -831,3 +831,76 @@ sicura. Poi l'app aspettava la risposta dell'avversario, che non arrivava.
 - Avvio: a mazzo già finito (24 partite su 168) e con le due carte in tavola (19).
 - Finestra: `Covered(k, 5)` e coperture di una presa non riconosciute.
 - Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.
+
+## Ciclo 16 — 2026-12-05 18:00 — consolidamento (finestra coperta per una presa che dalla mano non si vede)
+
+**PR aperte all'inizio.** Nessuna PR `auto/` aperta: la #111 (0.7.0.14) era già unita e
+pubblicata. Nel registro mancava il blocco della 0.7.0.14: aggiunto in questo ciclo.
+
+**Perché questo tema.** Il ciclo 15 era sui movimenti del sito, il 14 sull'avvio tardivo, il 13
+sulla finestra coperta per due prese, il 12 sul lag. Rimisurato il banco finestra sulla 0.7.0.14
+(semi 1-4, 220 partite): 38 partite non seguite, 187 giocate sicure sbagliate. Il danno più grosso
+per singola partita (14/38 e 22/38 giocate viste giuste, 8-12 sicure sbagliate, 7-11 consigli
+sbagliati) era il tavolo coperto per una presa sola (seme 2 `Covered(5, 3)`, seme 1 `Covered(9, 3)`
+e le stesse con la finestra tornata scalata): il caso più comune nelle partite vere (si guarda
+un'altra finestra per qualche secondo mentre l'avversario pensa).
+
+**Causa (tracciato `BRIS_FINESTRA_TRACE=1`).** Il tavolo si copre mentre l'app aspetta la mia
+pescata. Al buio: pesco X, apro la presa con X, l'avversario risponde, peschiamo tutti e due. Al
+ritorno la mano è quella di prima più una carta nuova: per `hidden_trick_while_drawing` e `resync`
+è identica a una pescata normale (nessuna carta mancante, una sola nuova), e X non si è mai visto.
+L'app resta indietro di una presa: tutte le giocate dopo finiscono nella presa precedente, sicure.
+- Seme 2 presa 5, la presa nascosta la vince l'avversario: al ritorno tocca a lui aprire, mentre
+  l'app aspetta la mia apertura. La sua carta in tavola diventava la risposta alla mia apertura.
+- Seme 1 presa 9, la vinco io: al ritorno apro io come l'app si aspetta. Dallo schermo non c'è
+  nessuna prova finché il mazzo non finisce; lì `deck_ended_early` contava le prese giuste ma non
+  spostava le giocate, perché la partita non aveva buchi registrati (`gaps` vuoto) e il tratto al
+  buio (`blind`) impediva lo spostamento di tutte le giocate.
+
+**Soluzioni considerate.** Contare le prese dal tempo al buio (debole, vedi ciclo 13); segnare il
+consiglio come parziale dopo ogni tratto al buio (cambia il consiglio anche quando non c'è nessuna
+presa nascosta, e sono la maggior parte dei casi); scelte: le due prove che la partita dà davvero,
+l'avversario che apre quando toccava a me, e il mazzo finito.
+
+**Correzione.**
+1. `hidden_trick_before_my_lead` (interruttore `SENZA_FINESTRA_PRESA_PRIMA_DELLA_MIA_APERTURA`):
+   dopo un tratto al buio cominciato a questo numero di prese (`gap_tricks`, segnato quando il
+   tavolo smette di vedersi), tocca a me aprire con il mazzo ancora con almeno 4 carte, la mia
+   parte del tavolo è vuota, in mano ci sono esattamente le mie tre carte lette con sicurezza e
+   dalla sua parte c'è una carta sicura, ferma per almeno due letture, mai vista in mano né dalla
+   mia parte, che non è la briscola: si conta una presa nascosta vinta dall'avversario (prese +1,
+   mazzo -2, apre lui; le carte di quella presa restano ignote come per gli altri buchi) e la sua
+   carta si registra come apertura.
+2. `blind_marks` (interruttore `SENZA_FINESTRA_PRESA_NASCOSTA_AL_MAZZO_FINITO`): per ogni tratto al
+   buio dopo la scelta di chi apre si segna quante giocate erano registrate. In `deck_ended_early`,
+   se la partita non ha buchi registrati e c'è stato un solo tratto al buio, le giocate registrate
+   dopo quel punto si spostano avanti delle prese mancanti (come per il buco unico del ciclo 13).
+
+**Risultato.**
+- Casi nuovi (`assistant/hidden_trick_lead_tests.rs`):
+  `hidden_trick_won_by_the_opponent_is_counted_when_he_leads` (seme 2 `Covered(5, 3)` e
+  `CoveredResized(5, 3, 0.75)`) e `hidden_trick_won_by_me_is_placed_when_the_deck_runs_out` (seme 1
+  `Covered(9, 3)` e `CoveredResized(9, 3, 1.3)`): falliscono con gli interruttori, passano ora.
+- Banco finestra semi 1-4 (prima = 0.7.0.14): giocate viste giuste 8097 → 8417 su 8480
+  (95,5% → 99,3%), sicure sbagliate 187 → 22, partite seguite 182 → 186 su 220 (82,7% → 84,5%),
+  consigli sbagliati dopo il ritorno 155 → 111 su 2176. 16 righe migliorano, nessuna peggiora. La
+  seconda correzione aiuta anche molte coperture `Covered(k, 5)` (il tavolo torna a metà della
+  seconda presa): seme 2 `Covered(2, 5)` 8 → 36 su 37, seme 3 `Covered(5, 5)` 14 → 35.
+- Banco dei lag semi 1-4: 778/800 intatte, giocate giuste 31970/32000, sicure sbagliate 5:
+  identico alla 0.7.0.14. Banco avvio semi 1-8: 125/168 seguite, giocate viste giuste 3485/3640,
+  sicure sbagliate 0, consigli sbagliati 1184/1680: identico al ciclo 14. Banco del sito semi 1-4:
+  132/132 seguite, 5280/5280 giocate giuste.
+- Confronto dei 61 casi in locale (`run_recognition_matrix.py` + `check_recognition_matrix.py`)
+  contro la 0.7.0.14 costruita da main: 0 regressioni.
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Finestra: con la presa nascosta vinta da me il numero di presa resta indietro di uno fra il
+  ritorno e il mazzo finito (consiglio sbagliato 6-7 turni nei semi 1 `Covered(9, 3)` e simili).
+  Una prova possibile prima del mazzo finito: la briscola sotto il mazzo che sparisce una presa
+  prima del previsto, o l'avversario con una carta in più o in meno a fine partita. Restano anche
+  seme 3 `CoveredResized(*, 3, 0.75)` (19 prese, l'ultima presa non si chiude) e le coperture
+  `Covered(17, 6)` (17-18 prese).
+- Avvio: a mazzo già finito (24 partite su 168) e con le due carte in tavola (19).
+- Banco del sito: distribuzione animata, carta dell'avversario che arriva girata, tavoli con il
+  mazzo in altri posti.
+- Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.

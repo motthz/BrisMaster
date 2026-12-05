@@ -613,3 +613,75 @@ due processi (semi 1-8 e 9-16) gira in circa 25 minuti.
   `CatchUpSearch`). Non prima di un ciclo su un altro tema.
 - Altri temi (prossimo ciclo, esplorazione): falsi positivi del sito durante la distribuzione;
   finestra coperta per due prese; avvio a mazzo già finito senza briscola visibile.
+
+## Ciclo 13 — 2026-12-05 00:00 — esplorazione (finestra coperta per due prese)
+
+**PR aperta all'inizio.** La #108 (0.7.0.11) aveva il confronto rosso: sessione `01-release-624`,
+`TinyTableBare` seme 2 (11 peggioramenti: giocate dell'avversario delle prese 18 e 19 scambiate).
+Riprodotto in locale (`window_changes_during_whole_games` con `BRIS_WINDOW_SEED=2
+BRIS_STRESS_WINDOW=TinyTableBare`, confronto con `compare_session_games.py`) e isolato
+l'interruttore (`SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO`). Causa, con una stampa per lettura:
+la mia apertura della presa 18 si legge una volta sola (f208), poi sul tavolo piccolissimo la mia
+parte non si legge più e sembra vuota; la risposta dell'avversario, vista da sola, passava per la
+sua apertura della presa 19. Mentre preparavo la correzione (apertura vista almeno due volte) la
+sessione del ciclo 12 ha spinto la sua, equivalente e più stretta (`settled_empty_table`): ho tenuto
+la sua, verificato in locale il confronto completo (61 casi, 0 regressioni con la mia variante) e
+aperto la mia PR dal suo ramo, come da regole. Auto-merge della #108 già attivo.
+
+**Perché questo tema.** Il ciclo 12 era sul lag, l'11 sull'avvio a partita cominciata, il 10 sul
+lag. Passare a un'altra finestra mentre l'avversario pensa è una delle cose più comuni per chi gioca;
+nel banco della finestra (`banco_finestra`, 220 partite) misurato sulla 0.7.0.11 restavano 50
+partite rovinate, 36 con il tavolo coperto per due prese intere (`Covered(k, 5)` e `Covered(k, 6)`),
+spesso con quasi tutte le giocate dopo il ritorno sbagliate e sicure (6/36, 2/36 giuste) e in 8
+partite l'app ferma a 17 prese.
+
+**Causa (tracciato `BRIS_FINESTRA_TRACE=1`, seme 1 `Covered(5, 6)`).** L'app aspetta la pescata
+della presa 4 quando il tavolo si copre. Durante il buio: pesca 37, gioca 5 (presa 5), pesca 20,
+gioca 37 (presa 6), pesca 7. Al ritorno la mano è [25, 20, 7]: manca una carta sola (il 5), le nuove
+sono due, esattamente come dopo una presa nascosta. Il 37, pescato e giocato al buio, non si è mai
+visto: dalla mano due prese sono indistinguibili da una. `hidden_trick_while_drawing` riprendeva con
+una presa (giusto per quello che si vede) e tutte le giocate dopo finivano nella presa precedente,
+sicure. Quando il mazzo finiva davvero l'app lo credeva con ancora due carte: `deck_end_seen` lo
+vedeva, ma `deck_ended_early` non faceva niente perché la partita aveva già un buco ricostruito
+(restrizione del ciclo 11 per la sessione `Interrupted`, che di buchi ne aveva due).
+
+**Soluzioni considerate.**
+- Contare le prese dal tempo passato al buio: troppo debole (l'avversario può pensare a lungo e i
+  tempi del sito cambiano).
+- Leggere l'altezza del mazzo: `Scene` non la ha e sui siti la pila cambia poco fra una presa e due.
+- Chiedere all'utente: interrompe la partita proprio quando torna a guardare.
+- Scelta: il mazzo finito è una prova sicura del numero di prese fatte (17), e l'app già lo
+  riconosce in tre modi (ciclo 11). Con un solo buco nella partita, le prese che mancano stanno lì.
+
+**Correzione (interruttore `SENZA_FINESTRA_PRESE_AL_MAZZO_FINITO`).** In `deck_ended_early`, se la
+partita ha esattamente un buco (`vision.gaps.len() == 1`, la ripresa dopo il tavolo coperto), il
+mazzo finito si accetta: prese, mazzo e briscola come per l'avvio tardivo, e le giocate registrate
+dopo la ripresa (`history[gap].2` in poi) si spostano avanti delle prese mancanti. Con due o più
+buchi si fa come prima (la sessione `Interrupted` resta identica).
+
+**Risultato.**
+- Caso nuovo `covered_window_for_two_tricks_is_counted_when_the_deck_runs_out`
+  (`assistant/hidden_tricks_window_tests.rs`: seme 1 `Covered(5, 6)`, seme 2 `Covered(9, 6)`, seme 4
+  `Covered(13, 6)`): fallisce con l'interruttore, passa ora.
+- Banco finestra semi 1-4 (prima = 0.7.0.11 con la correzione della #108): seguite 170 → 182 su 220
+  (77,3% → 82,7%), giocate viste giuste 7745 → 8081 su 8480 (91,3% → 95,3%), sicure sbagliate
+  342 → 195, consiglio sbagliato dopo il ritorno 163/2176 invariato. Coperture di due prese intere
+  (`Covered(k, 6)`): seguite 4 → 16 su 20. Partite sotto le 20 prese 15 → 8. 14 righe migliorano,
+  nessuna peggiora (confronto riga per riga).
+- Banco avvio semi 1-4: identico riga per riga.
+- Banco dei lag semi 1-4 (800) e banco dei lag nel finale (640): identici riga per riga (778/800,
+  600/640).
+- Confronto dei 61 casi in locale (`run_recognition_matrix.py` + `check_recognition_matrix.py`)
+  contro la 0.7.0.10 costruita da main: 0 regressioni. Test del workspace verdi su Linux (187
+  dell'app + gli altri crate).
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Finestra: `Covered(k, 5)` (20 partite): il tavolo torna a metà della seconda presa nascosta, con
+  la mia risposta o la sua già in tavola; seme 2 `Covered(5, 3)` e seme 1 `Covered(9, 3)` (12/38 e
+  22/38, consiglio sbagliato 7-12 turni): coperture di una presa che `hidden_trick_while_drawing` non
+  prende; seme 3 `CoveredResized(*, 3, 0.75)`: 19 prese alla fine (l'ultima presa non si chiude
+  dopo una finestra tornata più piccola). Fra il ritorno e il mazzo finito il numero di presa resta
+  sbagliato di uno: si potrebbe segnalare "forse una presa in più" al consiglio (`partial_advice`).
+- Altri temi (prossimo ciclo, consolidamento o esplorazione): falsi positivi del sito durante la
+  distribuzione; avvio a mazzo già finito senza briscola visibile; avvio con le due carte in tavola.
+- Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.

@@ -887,7 +887,9 @@ l'avversario che apre quando toccava a me, e il mazzo finito.
   seconda correzione aiuta anche molte coperture `Covered(k, 5)` (il tavolo torna a metà della
   seconda presa): seme 2 `Covered(2, 5)` 8 → 36 su 37, seme 3 `Covered(5, 5)` 14 → 35.
 - Banco dei lag semi 1-4: 778/800 intatte, giocate giuste 31970/32000, sicure sbagliate 5:
-  identico alla 0.7.0.14.
+  identico alla 0.7.0.14. Banco avvio semi 1-8: 125/168 seguite, giocate viste giuste 3485/3640,
+  sicure sbagliate 0, consigli sbagliati 1184/1680: identico al ciclo 14. Banco del sito semi 1-4:
+  132/132 seguite, 5280/5280 giocate giuste.
 - Confronto dei 61 casi in locale (`run_recognition_matrix.py` + `check_recognition_matrix.py`)
   contro la 0.7.0.14 costruita da main: 0 regressioni.
 

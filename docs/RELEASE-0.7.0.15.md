@@ -15,7 +15,7 @@ Banco della finestra coperta o ridimensionata (4 partite, 220 casi):
 - Turni con il consiglio sbagliato dopo il ritorno: 155 su 2176 → 111 su 2176.
 - 16 partite migliorano, nessuna peggiora (confronto riga per riga).
 
-Banchi dei lag, dell'avvio a partita cominciata e dei movimenti del sito: identici alla 0.7.0.14. Confronto del riconoscimento sui 61 casi: nessun peggioramento.
+Banchi dei lag (778 partite intatte su 800), dell'avvio a partita cominciata (125 seguite su 168) e dei movimenti del sito (132 su 132): identici alla 0.7.0.14. Confronto del riconoscimento sui 61 casi: nessun peggioramento.
 
 ## Installazione
 

@@ -817,3 +817,17 @@ sicura. Poi l'app aspettava la risposta dell'avversario, che non arrivava.
   identico alla 0.7.0.13. Banco finestra semi 1-4: seguite 182/220, giocate viste giuste
   8097/8480, sicure sbagliate 187, consigli sbagliati dopo il ritorno 155/2176: identico (la
   finestra ridimensionata sposta le carte, ma fra due letture della stessa grandezza no).
+- Confronto dei 61 casi in locale (`run_recognition_matrix.py` + `check_recognition_matrix.py`)
+  contro la 0.7.0.13 costruita da main: 0 regressioni. Test del workspace verdi su Linux (189
+  dell'app + gli altri crate). Nota: `run_recognition_matrix.py` toglie le variabili `SENZA_*`,
+  quindi il riferimento va compilato a parte (worktree di main con `CARGO_TARGET_DIR` separata).
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Banco del sito da allargare: distribuzione iniziale animata (carte che volano coperte e si
+  girano in mano), carta dell'avversario che arriva girata e piccola insieme alla pescata in volo,
+  pescata in volo anche per l'avversario a mazzo quasi finito (la briscola che vola scoperta verso
+  di lui), tavoli diversi (`Look` con mazzo a destra o in alto, dove la strada della pescata passa
+  sopra i posti delle carte giocate).
+- Avvio: a mazzo già finito (24 partite su 168) e con le due carte in tavola (19).
+- Finestra: `Covered(k, 5)` e coperture di una presa non riconosciute.
+- Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.

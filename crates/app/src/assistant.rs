@@ -2537,14 +2537,32 @@ impl Assistant {
         // (Se la partita è già stata ripresa dopo dei buchi, la posizione ricostruita non è
         // affidabile: meglio aspettare che rimettere in corsa il consiglio su una posizione forse
         // sbagliata.)
-        if done <= pos.tricks || done > 18 || (pos.table.is_some() && pos.leader != ME) || !self.vision.gaps.is_empty() {
+        // (Un solo buco, la ripresa dopo un tratto al buio (finestra coperta): le prese mancanti
+        // sono lì. Mentre il tavolo era coperto una carta pescata e giocata subito non si vede, e
+        // dalla mano non si capisce se le prese nascoste erano una o due: ripresa con una presa in
+        // meno, tutte le giocate dopo finivano nella presa sbagliata, sicure. Il mazzo finito
+        // dice quante erano davvero.)
+        let window_gap = (self.vision.gaps.len() == 1 && !switched_off("SENZA_FINESTRA_PRESE_AL_MAZZO_FINITO"))
+            .then(|| self.vision.gaps[0])
+            .filter(|&g| g < self.history.len());
+        if done <= pos.tricks || done > 18 || (pos.table.is_some() && pos.leader != ME)
+            || (!self.vision.gaps.is_empty() && window_gap.is_none())
+        {
             return false;
         }
         let missing = done - pos.tricks;
+        // Le giocate registrate dopo la ripresa: si spostano in avanti delle prese mancanti.
+        let after_gap = window_gap.map(|g| self.history[g].2);
         self.history.push((self.pos, self.tricks.len(), self.rec.events.len(), false));
         // (Solo se l'app ha visto il tavolo senza interruzioni da quando la partita è cominciata
         // per lei: con un tratto al buio le prese mancanti possono stare lì.)
-        if !self.vision.blind {
+        if let Some(from) = after_gap {
+            for event in self.rec.events.iter_mut().skip(from) {
+                if let Event::Giocata { presa, .. } = event {
+                    *presa += missing;
+                }
+            }
+        } else if !self.vision.blind {
             for event in &mut self.rec.events {
                 if let Event::Giocata { presa, .. } = event {
                     *presa += missing;
@@ -5980,6 +5998,9 @@ mod late_start_tests;
 
 #[cfg(test)]
 mod endgame_lag_tests;
+
+#[cfg(test)]
+mod hidden_tricks_window_tests;
 
 #[cfg(test)]
 mod tests {

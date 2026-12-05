@@ -755,3 +755,65 @@ riquadro del punteggio sopra il mazzo, briscola in piedi parzialmente coperta).
 - Prossimo ciclo (esplorazione, tema nuovo): falsi positivi del sito (pulsanti, avatar, animazioni
   presi per carte) o il banco dei siti che coprono la briscola; lag nel finale `ReplyAndDraw` (22
   casi) quando tocca di nuovo al lag.
+
+## Ciclo 15 — 2026-12-05 12:00 — esplorazione (movimenti e figure del sito che sembrano carte)
+
+**PR aperta all'inizio.** La #110 (0.7.0.13) aveva tutti i controlli verdi ma non era unita:
+unita con l'unione diretta (squash).
+
+**Perché questo tema.** Il ciclo 14 era sull'avvio tardivo, il 13 sulla finestra coperta, il 12
+sul lag: i falsi positivi del sito erano proposti dal ciclo 8 e mai affrontati. Su un sito vero il
+tavolo non è fatto solo di carte ferme: chi gioca passa il mouse sulla mano e la carta sotto il
+mouse si solleva; a presa finita le due carte scivolano verso chi l'ha vinta; la pescata vola dal
+mazzo alla mano già scoperta; alcuni siti mostrano la miniatura dell'ultima presa in un angolo.
+Ognuna è una carta scoperta dove l'app non se l'aspetta. Come fanno altri lettori di schermo
+(bot di poker, script che aspettano la fine di un'animazione): si fidano solo di oggetti fermi, o
+aspettano che la regione smetta di cambiare prima di leggerla.
+
+**Banco nuovo.** `banco_sito` (`assistant/site_motion_tests.rs`, ignorato): partite intere sul
+tavolo dei banchi (`synth::table`, più `synth::draw_extra_card` aggiunta per disegnare una carta
+in più) con un movimento del sito: `Hover(k, alzata)` (la carta che giocherò sollevata di 0,15,
+0,3 o 0,5 altezze per sei catture, prese 2, 6, 10, 14, 18), `Sweep(k, 0.3)` (il mouse passa su
+tutta la mano), `Collect(k)` (le carte della presa scivolano scoperte verso chi l'ha vinta, a ogni
+presa dalla 1 o dalla 9), `DrawFlight(k, catture)` (la mia pescata in volo per 1, 2 o 3 catture,
+dalla presa 1 o 9), `LastTrick(k, misura)` (miniatura dell'ultima presa a 0,35 o 0,6 della carta).
+33 partite per seme. Variabili `BRIS_SITO_SEEDS` (default 1-4), `BRIS_SITO_ONLY`, `BRIS_SITO_TUTTI`,
+`BRIS_SITO_TRACE=1` (tracciato), `BRIS_SITO_CARTA=n` (avvistamenti di una carta nel tracciato).
+Un seme dura circa 8 minuti; quattro processi insieme.
+
+**Misura della 0.7.0.13 (semi 1-8, 264 partite).** Seguite 236/264 (89,4%), giocate giuste
+9982/10560, sicure sbagliate 281, consigli sbagliati 33/3296. Mouse sulla mano (sollevata anche a
+metà carta), carte che scivolano e miniatura dell'ultima presa: 216/216 seguite, nessun errore. Tutti
+i 28 casi rovinati sono la pescata in volo con 2 o 3 catture (20/48 seguite con la pescata in
+volo); con una cattura sola regge. Danno pesante: fino a 22 giocate sicure sbagliate in una
+partita, partite ferme a 12-16 prese.
+
+**Causa (tracciato con `DEBUG_PASSI=1`, seme 1 `DrawFlight(9, 2)`).** L'app aspetta la mia
+pescata (`Step::Draw(1)`) e la carta in volo si legge in tavola (prima dalla parte dell'avversario,
+poi dalla mia), mai in mano. `next_draw` ha il rimedio per il lag che nasconde pescata e giocata:
+"devo ancora pescare ma la presa dopo è già cominciata: la carta nuova in tavola è la pescata,
+giocata prima che la vedessi in mano". Alla seconda lettura in tavola la carta in volo passava per
+pescata e, nella stessa lettura, `next_my_play` la registrava come mia apertura della presa dopo,
+sicura. Poi l'app aspettava la risposta dell'avversario, che non arrivava.
+
+**Soluzioni provate.**
+1. Escludere dal rimedio le carte viste da tutte e due le parti del tavolo (prima dalla sua, poi
+   dalla mia): guarisce i semi 1 e 3 ma non il 2 (la carta in volo si legge solo dalla mia parte)
+   e peggiora il seme 4 (2/40 giocate giuste). Scartata.
+2. Scelta: guardare la posizione. `Sightings::table_places` tiene le ultime due posizioni di ogni
+   carta letta in tavola; `moved_on_table` dice se fra le due il centro si è spostato di più di un
+   terzo della misura della carta. Una carta giocata resta ferma, la pescata in volo si sposta: nel
+   rimedio di `next_draw` una carta che si è mossa non è la pescata giocata, si aspetta di vederla
+   in mano (interruttore `SENZA_PESCATA_IN_VOLO`). Il rimedio per il lag resta com'era per le carte
+   ferme.
+
+**Risultato.**
+- Caso nuovo `drawn_card_flying_to_the_hand_is_not_a_play` (seme 1 e 3 `DrawFlight(9, 2)`, seme 4
+  `DrawFlight(1, 2)`): fallisce con l'interruttore, passa ora.
+- Banco del sito semi 1-8: seguite 236 → 264 su 264 (89,4% → 100%), con la pescata in volo 20 → 48
+  su 48 (41,7% → 100%), giocate giuste 9982 → 10560 su 10560 (94,5% → 100%), sicure sbagliate
+  281 → 0, consigli sbagliati 33 → 0. 28 righe migliorano, nessuna peggiora.
+- Banco dei lag semi 1-4: 778/800 intatte, giocate giuste 31970/32000, sicure sbagliate 5:
+  identico alla 0.7.0.13. Banco finestra semi 1-4: seguite 182/220, giocate viste giuste
+  8097/8480, sicure sbagliate 187, consigli sbagliati dopo il ritorno 155/2176: identico (la
+  finestra ridimensionata sposta le carte, ma fra due letture della stessa grandezza no).

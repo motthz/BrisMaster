@@ -5018,6 +5018,9 @@ struct Sightings {
     /// Posizioni precedenti della mano: una carta salita verso il tavolo non
     /// resta in mano soltanto perché lo zoom l'ha avvicinata alle altre.
     hand_places: Vec<Option<[f32; 4]>>,
+    /// Le ultime due posizioni di ogni carta letta in tavola (la penultima e l'ultima): una carta
+    /// giocata resta ferma, la pescata che il sito fa volare scoperta verso la mano si sposta.
+    table_places: Vec<[Option<[f32; 4]>; 2]>,
     /// L'ultima immagine (e fascia visibile) di ogni carta, per ricordarla.
     views: Vec<Option<(Img, [f32; 2])>>,
     /// Le letture della mano tutte riconosciute con sicurezza: (lettura, carte).
@@ -5043,6 +5046,9 @@ impl Sightings {
                           &mut self.my_side, &mut self.their_side] {
             sightings[index] = Sighting::default();
         }
+        if let Some(p) = self.table_places.get_mut(index) {
+            *p = [None; 2];
+        }
     }
 
     /// Dopo una ripartenza gli avvistamenti del tavolo appartengono alle
@@ -5053,6 +5059,7 @@ impl Sightings {
         self.lone_mine.fill(Sighting::default());
         self.my_side.fill(Sighting::default());
         self.their_side.fill(Sighting::default());
+        self.table_places.fill([None; 2]);
         for (card, sighting) in self.hand.iter_mut().enumerate() {
             if !hand.contains(card as Card) {
                 *sighting = Sighting::default();
@@ -5070,6 +5077,7 @@ impl Sightings {
             self.my_side = vec![Sighting::default(); 40];
             self.their_side = vec![Sighting::default(); 40];
             self.hand_places = vec![None; 40];
+            self.table_places = vec![[None; 2]; 40];
             self.views = vec![None; 40];
         }
         self.frame += 1;
@@ -5148,6 +5156,8 @@ impl Sightings {
                     eprintln!("TAVOLA f{f} {} {m:.2} at {:?}", cards::short(c), v.at);
                 }
                 self.table[c as usize].bump(f, m);
+                let places = &mut self.table_places[c as usize];
+                *places = [places[1], Some(v.at)];
                 self.views[c as usize] = Some((v.img.clone(), v.vis));
             }
         }
@@ -5308,6 +5318,16 @@ impl Sightings {
 
     /// Vista in tavola: due volte con sicurezza, o una volta sola se poi è sparita (il sito ha
     /// chiuso la presa prima della lettura dopo).
+    /// La carta, nelle ultime due letture in tavola, si è spostata di più di un terzo della sua
+    /// misura: è in movimento (in volo), non ferma al posto di una carta giocata.
+    fn moved_on_table(&self, c: Card) -> bool {
+        let Some([Some(a), Some(b)]) = self.table_places.get(c as usize).copied() else { return false };
+        let center = |p: [f32; 4]| [(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0];
+        let ([ax, ay], [bx, by]) = (center(a), center(b));
+        let size = (b[2] - b[0]).max(b[3] - b[1]).max(1e-3);
+        (ax - bx).hypot(ay - by) > size / 3.0
+    }
+
     fn on_table(&self, c: Card) -> bool {
         if self.doubted_table.contains(&c) && !switched_off("SENZA_SALTA_DUBBI") && !self.clearly_seen(Step::OppMove, c) {
             return false;
@@ -5570,8 +5590,13 @@ impl Sightings {
         // è la prima comparsa in tavola se apro io, la seconda se apre l'avversario. Se non è fra
         // quelle che so di avere, è proprio la pescata (giocata prima che la vedessi in mano).
         if pos.tricks > 0 && pos.table.is_none() && sure.is_none() {
+            // (Una carta che fra le ultime due letture si è spostata sul tavolo è la pescata che il
+            // sito fa volare dal mazzo alla mano già scoperta, non una carta giocata, che resta
+            // ferma al suo posto: si aspetta di vederla arrivare in mano.)
+            let moving = |c: Card| !switched_off("SENZA_PESCATA_IN_VOLO") && self.moved_on_table(c);
             let mut new: Vec<Card> = (0..40u8)
                 .filter(|&c| !pos.played.contains(c) && Some(c) != pos.trump_card && self.on_table(c) && !self.before_clear(&self.table[c as usize]))
+                .filter(|&c| !moving(c))
                 .collect();
             new.sort_by_key(|&c| self.table[c as usize].first);
             // (Se in tavola c'è una carta che so di avere, è quella la mia di questa presa: ne gioco
@@ -6067,6 +6092,9 @@ mod hidden_tricks_window_tests;
 
 #[cfg(test)]
 mod last_draw_trump_tests;
+
+#[cfg(test)]
+mod site_motion_tests;
 
 #[cfg(test)]
 mod tests {

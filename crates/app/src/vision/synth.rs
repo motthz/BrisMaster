@@ -510,3 +510,13 @@ fn identifies_small_faces_in_a_large_viewport() {
     let actual: Vec<_> = scene.hand.iter().filter_map(|v| v.best(CardSet::FULL).map(|b| b.0)).collect();
     assert_eq!(actual, ids);
 }
+
+/// Grandezza dello schermo dei tavoli finti (larghezza, altezza), per i banchi di altri file.
+pub const SCREEN: (usize, usize) = (W, H);
+
+/// Per i banchi di altri file: una carta scoperta in più sopra un tavolo già disegnato (una carta
+/// della mano sollevata dal mouse, una carta in volo verso la presa o verso la mano, una
+/// miniatura dell'ultima presa), centrata in (cx, cy), alta `h`, girata di `angle` gradi.
+pub fn draw_extra_card(img: &mut Img, card: &Img, look: &Look, cx: f32, cy: f32, h: f32, angle: f32) {
+    draw_card(img, card, look, cx, cy, h, angle)
+}

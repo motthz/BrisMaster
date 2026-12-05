@@ -685,3 +685,73 @@ buchi si fa come prima (la sessione `Interrupted` resta identica).
 - Altri temi (prossimo ciclo, consolidamento o esplorazione): falsi positivi del sito durante la
   distribuzione; avvio a mazzo già finito senza briscola visibile; avvio con le due carte in tavola.
 - Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.
+
+## Ciclo 14 — 2026-12-05 06:00 — consolidamento (app avviata tardi: ultima pescata all'avversario)
+
+**Perché questo tema.** Il ciclo 13 era sulla finestra coperta, il 12 sul lag nel finale, l'11
+un'esplorazione sull'avvio a partita cominciata. Nessuna PR automatica aperta. Rimisurato il banco
+avvio sulla 0.7.0.12 (semi 1-8, 168 partite): seguite 64/168, e 72 delle partite non seguite lo
+erano per un solo motivo, lo stesso annotato nel ciclo 11: con la briscola all'avversario il
+consiglio della presa 18 partiva dal mazzo pieno. È il danno più largo del banco (43% delle partite
+avviate tardi) e cade nel finale, dove il consiglio può essere esatto.
+
+**Causa.** Ho vinto la presa 17 e pesco l'ultima carta coperta: per la mano è una pescata come le
+altre. L'avversario prende la briscola, che sparisce da sotto il mazzo. `deck_end_seen` riconosceva
+il mazzo finito solo dalla briscola in mano mia, dalla presa dopo cominciata senza pescata o dalla
+briscola giocata dall'avversario: alla presa 18, che apro io, nessuna delle tre è ancora successa.
+
+**Correzione (interruttore `SENZA_MAZZO_FINITO_BRISCOLA_SPARITA`).** `watch_trump_under_deck` conta
+le letture con la briscola sotto il mazzo letta con sicurezza (`trump_under_deck`) e, dall'ultima
+volta che si è vista, i tick (al più uno ogni 350 ms) senza briscola con il tavolo vuoto e tre carte
+in mano lette con sicurezza, mentre la partita crede il mazzo pieno (`trump_gone`; una briscola
+letta, anche male, azzera; le letture con carte in tavola non contano e non azzerano). In
+`deck_end_seen`, se tocca a me aprire con tre carte (quelle che la partita mi dà), tavolo vuoto, la
+briscola vista almeno 8 volte prima e mancata per almeno 4 tick a tavolo vuoto e mano piena, il
+mazzo è finito: prese 17, briscola all'avversario. Per questo caso basta una lettura di
+`early_end`, perché la persistenza è già nei 4 tick (nel banco la presa 18 si vede per due letture
+prima della mia giocata). Poi `deck_ended_early` fa come per gli altri casi.
+
+**Primo tentativo bocciato dal confronto in locale.** La prima versione contava qualunque lettura
+senza briscola con mano e tavolo letti bene (6 tick, più di 2 secondi). Il confronto dei 61 casi
+contro la 0.7.0.12 (`run_recognition_matrix.py` + `check_recognition_matrix.py`, in locale) ha
+trovato 5 peggioramenti in un solo caso: sito per telefono (`01-mobile-zone`, mazzo app3, seme
+91000), partita fallita a 19 prese. Su quel sito le carte in tavola e la pescata coprono la briscola
+per tutta la presa (tracciato: briscola assente per 8 letture in ogni presa, poi di nuovo visibile
+con la mano piena): alla presa 9 la regola scattava e la partita saltava a 18 prese. Da qui la
+restrizione al tavolo vuoto con la mano piena: su quel sito a inizio presa la briscola si vede
+sempre. Il caso torna identico alla 0.7.0.12.
+
+**Risultato.**
+- Caso nuovo `late_start_sees_the_trump_drawn_by_the_opponent`
+  (`assistant/last_draw_trump_tests.rs`: seme 2 `Empty(7)`, seme 4 `Lead(10)`, seme 6
+  `Empty(13)`): fallisce con l'interruttore, passa ora.
+- Banco avvio semi 1-8: seguite 64 → 125 su 168 (38,1% → 74,4%), consigli sbagliati a mazzo finito
+  72 → 0, consigli sbagliati in tutto 1256 → 1184 su 1680; giocate viste giuste 3485/3640 e sicure
+  sbagliate 0 invariate. 61 righe migliorano, nessuna peggiora.
+- Banco finestra semi 1-4 (prima = interruttore acceso, stesso binario): seguite 182/220 invariate,
+  giocate viste giuste 8081 → 8097 su 8480, sicure sbagliate 195 → 187, consigli sbagliati dopo il
+  ritorno 163 → 155. 8 righe migliorano (seme 2 `Covered(5, 3)` e simili, seme 4 `Covered(5, 5)` e
+  `Covered(13, 5)`), nessuna peggiora.
+- Banco dei lag semi 1-4: 778/800 intatte, giocate giuste 31970/32000, sicure sbagliate 5: identico
+  alla 0.7.0.12 (stessi totali del ciclo 12 e 13).
+- Confronto dei 61 casi in locale contro la 0.7.0.12 costruita da main: 0 regressioni (dopo la
+  restrizione; il primo tentativo ne aveva 5, vedi sopra). Test del workspace verdi su Linux (188
+  dell'app + gli altri crate).
+
+**Rischio che resta.** Una briscola che non si legge a tavolo vuoto con la mano piena per più di un
+secondo, a metà partita, farebbe saltare la partita a 17 prese (con un solo buco ricostruito). Per
+questo servono la briscola letta bene almeno 8 volte prima e il turno mio all'inizio di una presa.
+Il caso del sito per telefono mostra che il rischio è reale: idea concreta per un ciclo futuro, un
+banco con siti che coprono la briscola in modi diversi (animazione della pescata lenta, avatar o
+riquadro del punteggio sopra il mazzo, briscola in piedi parzialmente coperta).
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Avvio: 43 partite non seguite su 168. Avvio a mazzo già finito (presa 18, 24 partite): la
+  briscola non si vede mai e l'app resta in `Trump`; avvio con le due carte in tavola (`Both`, 19
+  partite): una giocata della prima presa vista al giocatore sbagliato. Prima del mazzo finito il
+  consiglio non sa che mancano prese (1184 turni su 1680): l'app non può saperlo dallo schermo,
+  idea: segnalarlo all'utente.
+- Finestra: `Covered(k, 5)` e coperture di una presa non riconosciute (seme 2 `Covered(5, 3)`).
+- Prossimo ciclo (esplorazione, tema nuovo): falsi positivi del sito (pulsanti, avatar, animazioni
+  presi per carte) o il banco dei siti che coprono la briscola; lag nel finale `ReplyAndDraw` (22
+  casi) quando tocca di nuovo al lag.

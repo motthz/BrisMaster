@@ -427,6 +427,11 @@ struct Vision {
     /// Letture di fila che mostrano il mazzo finito mentre la partita lo crede ancora pieno
     /// (vedi `deck_end_seen`).
     early_end: u32,
+    /// La briscola di questa partita letta con sicurezza sotto il mazzo (quante letture), e per
+    /// quante letture a tavolo vuoto e mano piena è mancata dall'ultima volta che si è vista,
+    /// mentre la partita crede il mazzo ancora pieno (vedi `watch_trump_under_deck`).
+    trump_under_deck: (Option<Card>, u32),
+    trump_gone: u32,
     /// In questa partita, dopo la scelta di chi apre, il tavolo non si è visto per qualche
     /// lettura (finestra coperta, altra scheda): delle prese possono mancare in mezzo.
     blind: bool,
@@ -1470,11 +1475,15 @@ impl Assistant {
         } else {
             self.vision.unseen_opp = 0;
         }
+        self.watch_trump_under_deck(scene, tick);
         // L'app ha cominciato a guardare a partita già avviata: il mazzo è finito ma la partita lo
         // crede ancora pieno e aspetta una pescata. Si contano le prese mai viste.
         if let Some((done, owner)) = self.deck_end_seen(scene) {
             self.vision.early_end += tick;
-            if self.vision.early_end >= 3 && self.deck_ended_early(done, owner) {
+            // (La briscola sparita da sotto il mazzo all'inizio della presa che apro io conta già
+            // da sola più letture di fila, per più di un secondo, vedi `watch_trump_under_deck`.)
+            let needed = if self.pos.step() == Step::MyMove && (done, owner) == (17, OPP) { 1 } else { 3 };
+            if self.vision.early_end >= needed && self.deck_ended_early(done, owner) {
                 self.vision.early_end = 0;
                 // (La briscola che l'avversario ha in tavola, letta con sicurezza in tutte queste
                 // letture, è la sua giocata: si registra subito, prima che la presa si chiuda.)
@@ -2498,6 +2507,19 @@ impl Assistant {
             let held = hand.len() == pos.hand.len() as usize && hand.iter().all(|&c| pos.hand.contains(c));
             return (mine_ok && held && (1..=3).contains(&at_start)).then(|| (20 - at_start, OPP));
         }
+        // Tocca a me aprire con la mano piena, dopo la pescata, e la briscola, letta con sicurezza
+        // sotto il mazzo per tutta la partita, non c'è più a tavolo vuoto da più letture: l'ultima
+        // pescata, la briscola, l'ha presa l'avversario (ho vinto la presa 17 e ho pescato l'ultima carta
+        // coperta). Dalla mano non si vede niente di diverso dalle prese prima: senza questo il
+        // consiglio della presa 18 partiva dal mazzo pieno.
+        if full && pos.step() == Step::MyMove && pos.table.is_none() && mine.is_none() && theirs.is_none()
+            && pos.hand.len() == 3 && hand.len() == 3 && hand.iter().all(|&c| pos.hand.contains(c))
+            && self.vision.trump_under_deck.0 == Some(trump)
+            && self.vision.trump_under_deck.1 >= TRUMP_SEEN_BEFORE_GONE && self.vision.trump_gone >= TRUMP_GONE_READS
+            && !switched_off("SENZA_MAZZO_FINITO_BRISCOLA_SPARITA")
+        {
+            return Some((17, OPP));
+        }
         if pos.step() != Step::Draw(1) || pos.hand.len() != 2 {
             return None;
         }
@@ -2523,6 +2545,40 @@ impl Assistant {
         // (Si conta dalla mano all'inizio di questa presa: a mazzo finito alla presa t ognuno ha
         // 21 - t carte.)
         started.then(|| (20 - pos.hand.len() as u8, OPP))
+    }
+
+    /// Tiene il conto della briscola sotto il mazzo: quante volte si è letta con sicurezza in
+    /// questa partita e per quante letture è mancata, dall'ultima volta che si è vista, con il
+    /// tavolo vuoto e la mano piena letta con sicurezza, mentre la partita crede il mazzo ancora
+    /// pieno.
+    fn watch_trump_under_deck(&mut self, scene: &Scene, tick: u32) {
+        let pos = &self.pos;
+        let Some(trump) = pos.trump_card else {
+            self.vision.trump_under_deck = (None, 0);
+            self.vision.trump_gone = 0;
+            return;
+        };
+        if self.vision.trump_under_deck.0 != Some(trump) {
+            self.vision.trump_under_deck = (Some(trump), 0);
+            self.vision.trump_gone = 0;
+        }
+        let full = pos.deck_len >= 2 && pos.trump_card_owner.is_none() && !pos.hand.contains(trump) && !pos.played.contains(trump);
+        let sure = |v: &CardView| v.best(CardSet::FULL).is_some_and(|b| b.1 >= AUTO_MARGIN);
+        match scene.trump.as_ref().and_then(|v| v.best(CardSet::FULL)) {
+            Some((c, margin)) if c == trump && margin >= AUTO_MARGIN => {
+                self.vision.trump_under_deck.1 = self.vision.trump_under_deck.1.saturating_add(1);
+                self.vision.trump_gone = 0;
+            }
+            // (Conta solo il tavolo fermo a inizio presa, vuoto e con la mano piena letta con
+            // sicurezza: su alcuni siti, per esempio quelli per telefono, le carte giocate e la
+            // pescata coprono la briscola per tutta la presa.)
+            None if full && scene.opp_slot.is_none() && scene.my_slot.is_none() && scene.hand.len() == 3
+                && scene.hand.iter().all(sure) => {
+                self.vision.trump_gone = self.vision.trump_gone.saturating_add(tick);
+            }
+            None if full => {}
+            _ => self.vision.trump_gone = 0,
+        }
     }
 
     /// Il mazzo è finito prima di quanto credeva la partita (vedi `deck_end_seen`): le prese
@@ -4970,6 +5026,13 @@ struct Sightings {
     hand_at_first_play: Option<usize>,
 }
 
+/// Letture con la briscola sotto il mazzo letta con sicurezza, in questa partita, prima che la
+/// sua scomparsa conti come mazzo finito (vedi `deck_end_seen`).
+const TRUMP_SEEN_BEFORE_GONE: u32 = 8;
+/// Letture (al più una ogni 350 ms) senza la briscola sotto il mazzo con il tavolo vuoto e la mano
+/// piena letta con sicurezza, dall'ultima volta che la briscola si è vista.
+const TRUMP_GONE_READS: u32 = 4;
+
 /// Distacco minimo perché una lettura conti come avvistamento.
 const SIGHT_MARGIN: f32 = 0.8;
 
@@ -6001,6 +6064,9 @@ mod endgame_lag_tests;
 
 #[cfg(test)]
 mod hidden_tricks_window_tests;
+
+#[cfg(test)]
+mod last_draw_trump_tests;
 
 #[cfg(test)]
 mod tests {

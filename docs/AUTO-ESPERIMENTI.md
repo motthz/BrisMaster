@@ -976,3 +976,71 @@ fonde col tavolo. Trova 5 carte (almeno 3) e quindi le altre prove non partono. 
 - Avvio: a mazzo già finito (24 partite su 168) e con le due carte in tavola (19).
 - Banco del sito: distribuzione animata, carta dell'avversario che arriva girata.
 - Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.
+
+## Ciclo 18 — 2026-12-06 06:00 — consolidamento (lag nel finale: risposta e tavolo vuoto nascosti)
+
+**PR aperte all'inizio.** Nessuna PR `auto/` aperta: la #113 (0.7.0.16) era già unita e
+pubblicata. Nel registro mancava il blocco della 0.7.0.16: aggiunto in questo ciclo.
+
+**Perché questo tema.** Il ciclo 17 era un'esplorazione sui colori dello schermo, il 16 sulla
+finestra coperta, il 15 sui movimenti del sito, il 14 sull'avvio tardivo, il 13 sulla finestra: il
+lag non si toccava dal ciclo 12. Rimisurato il banco finale sulla 0.7.0.16 (prese 17-20, 16
+partite, 640 casi): 600/640 intatte, punti giusti 613/640, 19 giocate sicure sbagliate. Il caso più
+frequente dei 40 rimasti è `19:ReplyAndDraw` con le catture saltate (13 partite su 16, fino a due
+giocate scambiate e i punti finali sbagliati in 8): proprio l'ultima presa, dove il consiglio è
+esatto. Nelle partite vere è il lag più facile da incontrare nel finale: senza pescata il tavolo
+resta vuoto per un attimo, e basta un secondo senza catture (computer occupato, coda piena) per
+non vederlo mai.
+
+**Cause (tracciato `BRIS_LAG_TRACE=1`, `DEBUG_PASSI=1`).** Senza un tavolo vuoto fra la presa 19 e
+la 20, nessuna delle regole del ciclo 12 scatta (tutte chiedono il tavolo vuoto o la pescata). Tre
+forme:
+1. Apre l'avversario, il lag nasconde la mia risposta e il tavolo vuoto, vinco e apro la 20 (semi
+   1, 3, 10, 12, 14, 16): alla prima lettura la mano è vuota e dalla mia parte c'è una delle mie due
+   carte, che diventava la risposta; la risposta vera finiva nella presa 20.
+2. Apro io, lui risponde e vince, apre la 20 (semi 2, 4, 7, 15): la sua apertura da sola diventava
+   la risposta, sicura e sbagliata.
+3. Apro io, vinco e apro la 20 con l'ultima carta (semi 8, 9, 11): la sua risposta della presa 20
+   diventava quella della presa 19. Nel seme 11 la mia ultima carta compare proprio dove c'era la
+   mia apertura e la media delle letture (`smooth`) la faceva leggere come l'apertura (5 letture
+   della carta sbagliata, sicure).
+
+**Idea.** Nel lag con le catture saltate l'app non riceve letture per qualche secondo: quella pausa
+è una prova come il tavolo vuoto. Come nel tracking con fotogrammi persi, un salto nel tempo fra due
+osservazioni dice che lo stato può essere cambiato del tutto, e allora la continuità (stessa carta
+nello stesso posto, presa ancora aperta) non va presunta.
+
+**Correzione (interruttori `SENZA_LAG_PAUSA_MAZZO_FINITO` e `SENZA_LAG_PAUSA_SENZA_MEDIA`).**
+- `Sightings::note_time` segna la prima lettura dopo una pausa di almeno `LAG_PAUSE_MS` (1200 ms)
+  in `pause_at`. `gone_in_pause(carta)`: la carta letta in tavola almeno due volte non si è più vista
+  dalla pausa, e dopo la pausa non c'è stato un tavolo vuoto.
+- Forma 2: `opp_lead_after_lag_seen` e il filtro `closed` di `next_opp_play_skipping` a mazzo finito
+  accettano la pausa al posto del tavolo vuoto; la risposta si ricava con `hidden_reply_at_deck_end`.
+- Forma 1: `reply_hidden_at_deck_end` (in `next_my_play`), alla prima lettura dopo la pausa: mano
+  vuota, la sua carta sparita, dalla mia parte una delle mie due carte comparsa dopo la pausa; la
+  risposta è l'altra, mai vista in tavola, se con quella la presa è mia.
+- Forma 3: `my_lead_after_close` (prima `after_clear`) accetta la pausa come separazione;
+  `hidden_reply_before_my_last_lead` ricava la risposta: l'unica sua carta, fra quelle non viste
+  dopo la mia nuova apertura, con cui la presa è mia.
+- `smooth`: a mazzo finito, alla prima lettura dopo una pausa, se la lettura nuova dice con
+  sicurezza un'altra carta di quella di prima nello stesso posto, la media non si fa.
+
+**Primo tentativo bocciato dal banco finestra.** La prima versione toglieva la media dopo ogni
+pausa, a qualunque punto della partita: il banco finestra (prima/dopo sullo stesso binario) ha
+trovato tre righe peggiori (seme 1 `Covered(2, 5)` da 35/37 a 14/37 giocate viste giuste con 13
+sicure sbagliate, seme 4 `Covered(2, 5)` e seme 2 `Covered(9, 5)` con 6-11 consigli sbagliati in
+più). Anche togliendo la media solo per le carte che cambiano il seme 1 restava rotto: al ritorno
+dopo la finestra coperta la media tiene ferme le carte rimaste dov'erano. Ristretta al mazzo
+finito: banco finestra identico riga per riga alla 0.7.0.16, banco finale uguale al primo giro.
+
+**Risultato.**
+- Casi nuovi (`assistant/deck_end_pause_tests.rs`):
+  `deck_end_lag_hiding_my_reply_and_the_clear_table_keeps_my_last_lead` (semi 1, 3, 10),
+  `deck_end_lag_hiding_the_opponent_reply_and_the_clear_table_keeps_his_last_lead` (semi 2, 4, 15),
+  `deck_end_lag_hiding_the_opponent_reply_before_my_last_lead` (semi 8, 9, 11): falliscono con
+  `SENZA_LAG_PAUSA_MAZZO_FINITO=1` (il terzo anche con `SENZA_LAG_PAUSA_SENZA_MEDIA=1`), passano ora.
+- Banco finale (640, prima = 0.7.0.16): intatte 600 → 611 (93,8% → 95,5%), punti giusti 613 → 623
+  (95,8% → 97,3%), giocate giuste 25500 → 25539 su 25600, sicure sbagliate 19 → 7. `19:ReplyAndDraw`
+  con giocate e punti giusti 3 → 16 su 16 (6 restano non intatte per un turno di consiglio vecchio,
+  quello che cade dentro il lag, come nei casi del ciclo 7). Migliorano anche 4 righe
+  `18:ReplyAndDraw` (semi 6, 7, 15, 16). Nessuna riga peggiora.

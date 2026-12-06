@@ -1338,6 +1338,7 @@ impl Assistant {
                     scene.opp_slot.is_some() as u8 + scene.my_slot.is_some() as u8
                 );
                 self.vision.now_ms = Some(clock_ms(&mut self.vision));
+                self.vision.sightings.note_time(self.vision.now_ms);
                 let generation = self.generation;
                 if self.vision.frame_id != frame_id { self.recover_before_new_opening(&scene); }
                 self.sync(&scene);
@@ -2013,6 +2014,15 @@ impl Assistant {
         let mut out = scene.clone();
         let size = |v: &CardView| (v.at[2] - v.at[0], v.at[3] - v.at[1]);
         let prev = std::mem::take(&mut self.vision.acc_views);
+        // Dopo una pausa delle letture (un lag: l'app non ha ricevuto catture per più di un secondo)
+        // lo schermo può essere cambiato: nello stesso posto può esserci un'altra carta (a mazzo
+        // finito la mia ultima carta dove c'era la mia apertura), e la media con la lettura di prima
+        // la faceva leggere come quella di prima. Se la lettura nuova dice con sicurezza un'altra
+        // carta, la media non si fa; se dice la stessa (o non è sicura) si fa come sempre. Solo a
+        // mazzo finito: prima, al ritorno dopo una finestra coperta, la media con la lettura di prima
+        // tiene ferme le carte rimaste dov'erano (il banco della finestra peggiorava senza).
+        let paused = self.vision.sightings.pause_pending && self.pos.deck_len == 0
+            && !switched_off("SENZA_LAG_PAUSA_SENZA_MEDIA");
         let mut next = Vec::new();
         for v in out.opp_slot.iter_mut().chain(out.my_slot.iter_mut()).chain(out.hand.iter_mut()) {
             let (w, h) = size(v);
@@ -2027,7 +2037,11 @@ impl Assistant {
             });
             let uncertain_partial = v.partial && v.best(CardSet::FULL).is_some_and(|(_, margin)| margin < AUTO_MARGIN);
             let detail = if uncertain_partial { crate::vision::visible_detail(v) } else { 0.0 };
-            if let Some((_, acc, preceding_detail)) = same {
+            let replaced = paused && same.is_some_and(|(_, acc, _)| {
+                let before = (0..40usize).max_by(|&a, &b| acc[a].total_cmp(&acc[b]));
+                v.best(CardSet::FULL).is_some_and(|(c, m)| m >= AUTO_MARGIN && Some(c as usize) != before)
+            });
+            if let Some((_, acc, preceding_detail)) = same.filter(|_| !replaced) {
                 let weight = if detail > 0.0 && *preceding_detail > 0.0 {
                     (detail / (detail + preceding_detail)).clamp(0.35, 0.65)
                 } else {
@@ -3484,7 +3498,8 @@ impl Assistant {
             eprintln!("PASSO f{} {:?} evento {:?}", sights.frame, pos.step(), event.map(|e| (cards::short(e.0), e.1)));
         }
         let deduced = (event.is_none() && pos.step() == Step::OppMove)
-            .then(|| self.vision.sightings.hidden_reply_at_deck_end(&pos)).flatten();
+            .then(|| self.vision.sightings.hidden_reply_at_deck_end(&pos)
+                .or_else(|| self.vision.sightings.hidden_reply_before_my_last_lead(&pos))).flatten();
         let (card, sure) = if let Some(e) = event {
             e
         } else if let Some(r) = deduced {
@@ -5081,6 +5096,13 @@ struct Sightings {
     /// vuota sola può essere una lettura mancata su un tavolo piccolo, non una presa chiusa).
     settled_empty_table: u64,
     empty_run: u32,
+    /// La prima lettura arrivata dopo una pausa delle letture di almeno `LAG_PAUSE_MS` (l'app non
+    /// ha ricevuto catture: coda piena, cattura lenta), e l'ora dell'ultima lettura. A mazzo
+    /// finito non si pesca: se il lag nasconde anche il tavolo vuoto, la pausa è l'unica prova
+    /// che fra la lettura prima e quella dopo si è chiusa una presa.
+    pause_at: u64,
+    last_ms: Option<u64>,
+    pause_pending: bool,
     /// Carte in tavola che l'utente ha detto sbagliate: la stessa lettura sbagliata (la presa di
     /// prima ancora in tavola) non le fa tornare "viste in tavola", se non si vedono chiaramente.
     doubted_table: Vec<Card>,
@@ -5126,6 +5148,10 @@ const TRUMP_GONE_READS: u32 = 4;
 /// Distacco minimo perché una lettura conti come avvistamento.
 const SIGHT_MARGIN: f32 = 0.8;
 
+/// Una pausa fra due letture almeno così lunga (ms) è un lag: le letture arrivano di solito più
+/// volte al secondo, e una presa chiusa lascia il tavolo vuoto per circa un secondo.
+const LAG_PAUSE_MS: u64 = 1200;
+
 impl Sightings {
     fn discard_table_read(&mut self, card: Card) {
         let index = card as usize;
@@ -5154,6 +5180,24 @@ impl Sightings {
         }
     }
 
+    /// L'ora della lettura appena arrivata: segna se arriva dopo una pausa (vedi `pause_at`; la
+    /// lettura si segna in `update`).
+    fn note_time(&mut self, ms: Option<u64>) {
+        if let (Some(t), Some(l)) = (ms, self.last_ms) {
+            self.pause_pending = t.saturating_sub(l) >= LAG_PAUSE_MS;
+        }
+        self.last_ms = ms.or(self.last_ms);
+    }
+
+    /// La carta `lead`, letta in tavola almeno due volte, non si è più vista dopo una pausa delle
+    /// letture: a mazzo finito, se nel frattempo è comparsa un'altra carta da sola, la presa si è
+    /// chiusa durante il lag anche senza un tavolo vuoto visto.
+    fn gone_in_pause(&self, lead: Card) -> bool {
+        let opening = &self.table[lead as usize];
+        !switched_off("SENZA_LAG_PAUSA_MAZZO_FINITO") && self.pause_at > 0 && opening.count >= 2
+            && opening.last < self.pause_at && self.last_empty_table < self.pause_at
+    }
+
     fn update(&mut self, scene: &Scene) {
         self.manual_zones = scene.manual_zones;
         if self.hand.is_empty() {
@@ -5169,6 +5213,9 @@ impl Sightings {
         }
         self.frame += 1;
         let f = self.frame;
+        if std::mem::take(&mut self.pause_pending) {
+            self.pause_at = f;
+        }
         let mut full = Vec::new();
         let mut all_sure = !scene.hand.is_empty();
         for v in &scene.hand {
@@ -5505,6 +5552,56 @@ impl Sightings {
         }
     }
 
+    /// A mazzo finito anche una carta già in mano può aprire la presa dopo: da quale lettura si
+    /// vede, dopo che la mia apertura è sparita. La separazione richiede un tavolo vuoto dopo la
+    /// mia apertura, oppure (un lag l'ha nascosto) una pausa delle letture dopo l'ultima volta che
+    /// la mia apertura si è vista.
+    fn my_lead_after_close(&self, pos: &Position) -> Option<u64> {
+        let lead = pos.table.filter(|_| pos.deck_len == 0 && pos.leader == ME)?;
+        let opening = self.table[lead as usize];
+        let bound = if opening.count > 0 && opening.last < self.last_empty_table {
+            self.last_empty_table
+        } else if self.gone_in_pause(lead) {
+            self.pause_at - 1
+        } else {
+            return None;
+        };
+        pos.hand.iter().filter_map(|card| {
+            let sight = self.my_side[card as usize];
+            (sight.count >= 2 && sight.margin >= AUTO_MARGIN
+                && sight.first > bound
+                && self.hand[card as usize].last < sight.first
+                && self.their_side[card as usize].count == 0).then_some(sight.first)
+        }).min()
+    }
+
+    /// A mazzo finito, ho aperto io e un lag (una pausa delle letture) ha nascosto la risposta e il
+    /// tavolo vuoto; ho vinto e ho già aperto l'ultima presa con l'ultima carta (`my_lead_after_close`).
+    /// Le carte dell'avversario sono note: la risposta è l'unica, fra quelle non viste dalla sua parte
+    /// dopo la mia nuova apertura, con cui la presa è mia.
+    fn hidden_reply_before_my_last_lead(&self, pos: &Position) -> Option<Card> {
+        if pos.deck_len != 0 || pos.leader != ME || switched_off("SENZA_LAG_PAUSA_MAZZO_FINITO") {
+            return None;
+        }
+        let (lead, trump) = (pos.table?, pos.trump_card?);
+        if !self.gone_in_pause(lead) {
+            return None;
+        }
+        let first = self.my_lead_after_close(pos)?;
+        let allowed = pos.allowed();
+        if allowed.len() != pos.hand.len() + 1 {
+            return None;
+        }
+        let replies: Vec<Card> = allowed.iter()
+            .filter(|&c| !cards::beats(c, lead, cards::suit(trump)))
+            .filter(|&c| !(self.their_side[c as usize].count > 0 && self.their_side[c as usize].first >= first))
+            .collect();
+        match replies.as_slice() {
+            [r] => Some(*r),
+            _ => None,
+        }
+    }
+
     /// Una mia carta della mano vista dalla mia parte del tavolo dopo l'ultimo tavolo vuoto.
     fn my_card_after_clear(&self, pos: &Position) -> bool {
         pos.hand.iter().any(|c| self.my_side[c as usize].count > 0 && self.my_side[c as usize].last > self.last_empty_table)
@@ -5526,10 +5623,13 @@ impl Sightings {
         if gone.count == 0 || self.hand[lead as usize].last > gone.last || gone.last + 2 > self.frame {
             return None;
         }
-        let since = if ended { self.last_empty_table.max(gone.last) } else { gone.last };
+        // (A mazzo finito, se il lag ha nascosto anche il tavolo vuoto, vale la pausa delle letture
+        // dopo l'ultima volta che si è vista la mia apertura: la sua carta deve comparire dopo.)
+        let paused = ended && self.gone_in_pause(lead) && self.settled_empty_table <= gone.last;
+        let since = if paused { self.pause_at - 1 } else if ended { self.last_empty_table.max(gone.last) } else { gone.last };
         // (A mazzo finito la mia apertura deve essersi vista più di una volta: su un tavolo piccolo
         // una carta letta una volta sola e poi persa per qualche lettura non prova la presa chiusa.)
-        let drawn = (ended && gone.count >= 2 && self.settled_empty_table > gone.last) || (!ended && (0..40u8).any(|c| {
+        let drawn = paused || (ended && gone.count >= 2 && self.settled_empty_table > gone.last) || (!ended && (0..40u8).any(|c| {
             c != lead && !pos.played.contains(c) && !pos.hand.contains(c) && (Some(c) != pos.trump_card) != last_draw
                 && self.in_hand(c) && self.recent(&self.hand[c as usize])
                 && self.hand[c as usize].first > gone.last && self.table[c as usize].count == 0
@@ -5740,7 +5840,9 @@ impl Sightings {
     /// La mia prossima giocata: una mia carta vista in tavola, o sparita dalla mano mentre al suo
     /// posto è arrivata la pescata (o, a mazzo finito, la mano si è accorciata).
     fn next_my_play(&self, pos: &Position, scene: &Scene) -> Option<(Card, bool)> {
-        if let Some(c) = self.reply_hidden_by_lag(pos, scene).or_else(|| self.reply_before_drawn_lead(pos, scene)) {
+        if let Some(c) = self.reply_hidden_by_lag(pos, scene).or_else(|| self.reply_before_drawn_lead(pos, scene))
+            .or_else(|| self.reply_hidden_at_deck_end(pos, scene))
+        {
             return Some((c, true));
         }
         if let Some(c) = pos
@@ -5821,6 +5923,33 @@ impl Sightings {
             (false, true) if unseen(*x) => Some(*x),
             _ => None,
         }
+    }
+
+    /// A mazzo finito, presa 19: apriva l'avversario e un lag (una pausa delle letture) ha nascosto
+    /// la mia risposta e il tavolo vuoto; ho vinto e ho già aperto l'ultima presa. Quando le letture
+    /// tornano la sua carta non c'è più, la mano è vuota e dalla mia parte, da sola, c'è una delle
+    /// mie due carte, comparsa dopo la pausa: è l'apertura della presa 20. La risposta è l'altra,
+    /// sparita dalla mano senza mai vedersi in tavola, se con quella la presa è mia (altrimenti
+    /// aprirebbe lui). Va decisa alla prima lettura: a quella dopo la carta in tavola sarebbe già
+    /// stata presa per la risposta.
+    fn reply_hidden_at_deck_end(&self, pos: &Position, scene: &Scene) -> Option<Card> {
+        if pos.leader != OPP || pos.deck_len != 0 || pos.hand.len() != 2 || !scene.hand.is_empty()
+            || scene.opp_slot.is_some()
+        {
+            return None;
+        }
+        let (lead, trump) = (pos.table?, pos.trump_card?);
+        if !self.gone_in_pause(lead) || self.pause_at != self.frame {
+            return None;
+        }
+        let opening = scene.my_slot.as_ref().and_then(|v| v.best(CardSet::FULL)).filter(|b| b.1 >= AUTO_MARGIN)?.0;
+        let reply = pos.hand.iter().find(|&c| c != opening)?;
+        let (t, mine) = (&self.table[opening as usize], &self.my_side[opening as usize]);
+        let fresh = pos.hand.contains(opening) && mine.last == self.frame && mine.margin >= AUTO_MARGIN
+            && self.their_side[opening as usize].count == 0 && t.first >= self.pause_at;
+        let (r, h) = (&self.table[reply as usize], &self.hand[reply as usize]);
+        (fresh && r.count == 0 && h.count >= 3 && h.margin >= AUTO_MARGIN && cards::beats(reply, lead, cards::suit(trump)))
+            .then_some(reply)
     }
 
     /// Apriva l'avversario e un lag ha nascosto la mia risposta e la pescata: ho vinto la presa,
@@ -5977,20 +6106,7 @@ impl Sightings {
         // lì in poi non è la sua risposta di questa presa (che non si è vista).
         let my_next = (!switched_off("SENZA_PRESA_DOPO")).then(|| self.my_next_play_seen(pos)).flatten()
             .into_iter().chain(self.my_drawn_lead_seen(pos)).min();
-        // A mazzo finito anche una carta già in mano può aprire la presa dopo.
-        // La separazione richiede un tavolo vuoto dopo la nostra apertura.
-        let after_clear = pos.table.filter(|_| pos.deck_len == 0 && pos.leader == ME)
-            .filter(|&lead| {
-                let opening = self.table[lead as usize];
-                opening.count > 0 && opening.last < self.last_empty_table
-            })
-            .and_then(|_| pos.hand.iter().filter_map(|card| {
-                let sight = self.my_side[card as usize];
-                (sight.count >= 2 && sight.margin >= AUTO_MARGIN
-                    && sight.first > self.last_empty_table
-                    && self.hand[card as usize].last < sight.first
-                    && self.their_side[card as usize].count == 0).then_some(sight.first)
-            }).min());
+        let after_clear = self.my_lead_after_close(pos);
         // A mazzo finito, ho aperto io, la mia carta è sparita e il tavolo si è visto vuoto: la
         // presa è chiusa e una carta dell'avversario comparsa dopo apre la presa seguente (un lag
         // ha nascosto la sua risposta). Prima diventava la risposta, sicura e sbagliata.
@@ -5998,12 +6114,14 @@ impl Sightings {
                 && !switched_off("SENZA_LAG_RISPOSTA_AVVERSARIA_MAZZO_FINITO"))
             .filter(|&lead| {
                 let opening = self.table[lead as usize];
-                opening.count >= 2 && opening.last < self.settled_empty_table && self.hand[lead as usize].last <= opening.last
+                (opening.count >= 2 && opening.last < self.settled_empty_table || self.gone_in_pause(lead))
+                    && self.hand[lead as usize].last <= opening.last
             })
             // (Se dopo il tavolo vuoto si vede una mia carta, la presa dopo l'ho aperta io (o la
             // lettura è incerta): non si conclude niente e si fa come prima.)
             .filter(|_| !self.my_card_after_clear(pos))
-            .map(|_| self.last_empty_table);
+            // (Senza tavolo vuoto, dopo un lag che l'ha nascosto: conta la pausa delle letture.)
+            .map(|lead| if self.table[lead as usize].last < self.settled_empty_table { self.last_empty_table } else { self.pause_at });
         let candidates = (0..40u8)
             .filter(|&c| allowed.contains(c) && !self.in_hand(c) && !skip(c) && !self.before_clear(&self.opp_sight(c)))
             .filter(|&c| closed.is_none_or(|f| self.opp_sight(c).first < f))
@@ -6185,6 +6303,9 @@ mod site_motion_tests;
 
 #[cfg(test)]
 mod hidden_trick_lead_tests;
+
+#[cfg(test)]
+mod deck_end_pause_tests;
 
 #[cfg(test)]
 mod tests {

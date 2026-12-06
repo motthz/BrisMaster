@@ -1117,9 +1117,11 @@ l'altra, niente cambia.
   non si contavano perché l'app era al passo sbagliato (aspettava l'avversario), e ora che il passo è
   giusto contano come gli altri turni dopo un avvio tardivo (l'app non può sapere quante prese
   mancano).
-- Banco prima presa semi 1-40: identico (80/80 intatte). Banco rivincite semi 1-4 e banco finestra
-  semi 1-4: vedi PR.
-- Confronto dei 61 casi in locale contro la 0.7.0.17 costruita da main: vedi PR.
+- Banco prima presa semi 1-40 (80/80 intatte), banco rivincite semi 1-4 e banco finestra semi 1-4
+  (186/220 seguite, 8417/8480 giocate viste giuste): identici riga per riga con e senza
+  l'interruttore.
+- Confronto dei 61 casi (`run_recognition_matrix.py` + `check_recognition_matrix.py`) contro la
+  0.7.0.17 costruita da main: risultato nella PR #115 (lo ripete anche la CI).
 
 **Cosa resta (prossimi cicli, temi vari).**
 - Avvio a mazzo già finito (24 avvii su 168, più i `Both(17)`): la briscola non si vede mai e l'app

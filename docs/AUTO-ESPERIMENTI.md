@@ -1062,3 +1062,72 @@ finito: banco finestra identico riga per riga alla 0.7.0.16, banco finale uguale
 - Altri temi (prossimo ciclo, esplorazione): avvio a mazzo già finito (24 partite su 168) o con le
   due carte in tavola (19); finestra coperta con la presa nascosta vinta da me (numero di presa
   indietro di uno fino al mazzo finito); filtri di colore insieme al JPEG e carte piccole sul legno.
+
+## Ciclo 19 — 2026-12-06 12:00 — esplorazione (app avviata con la presa già in tavola)
+
+**PR aperte all'inizio.** Nessuna PR `auto/` aperta: la #114 (0.7.0.17) era già unita e
+pubblicata.
+
+**Perché questo tema.** Il ciclo 18 era sul lag nel finale, il 17 sui colori dello schermo, il 16
+sulla finestra coperta, il 15 sui movimenti del sito: l'avvio tardivo non si toccava dal ciclo 14.
+Rimisurato il banco avvio sulla 0.7.0.17 (semi 1-8, 168 avvii): 125/168 seguite. Le 43 partite non
+seguite sono di due tipi: 24 avvii a mazzo già finito (presa 18, la briscola non si vede mai e
+l'app chiede di scriverla) e 19 avvii con le due carte della presa già in tavola (`Both`). Il
+secondo è il più comune nelle partite vere: si apre l'app, o si preme Avvia, mentre il sito mostra
+ancora la presa appena giocata, a qualunque punto della partita, anche alla prima presa.
+
+**Banco nuovo.** `banco_avvio_due_carte` (`assistant/late_start_both_tests.rs`, ignorato): l'app
+parte con le due carte di una presa in tavola, a ogni presa dalla 1 alla 17, semi 1-8 (136 avvii;
+il banco avvio prova solo le prese 2, 4, 7, 10, 13, 16, 18). Usa `late_game` del banco avvio.
+Variabili `BRIS_DUE_CARTE_SEEDS` (default 1-8), `BRIS_DUE_CARTE_PRESA=k`, `BRIS_DUE_CARTE_TUTTI=1`;
+il tracciato è quello del banco avvio (`BRIS_AVVIO_TRACE=1`). Circa 4 minuti con quattro processi.
+
+**Misura della 0.7.0.17.** Seguite 72/136 (52,9%), giocate viste giuste 3016/3128, sicure sbagliate
+0. In ogni partita non seguita manca una sola giocata: quelle della prima presa vista.
+
+**Causa (tracciato con `DEBUG_PASSI=1`, seme 4 `Both(2)`).** In mano ci sono due carte, quindi
+`first_player` suppone che abbia aperto io (giusto: la presa poi si riordina con
+`reorder_first_trick` se chi apre dopo lo smentisce). `next_draw` cerca la mia apertura, cioè la
+terza carta della mia mano iniziale, con `first_table_card`: la prima carta comparsa in tavola e, a
+pari merito, quella letta con più margine. Le due carte compaiono nella stessa lettura, e metà delle
+volte vinceva la carta dell'avversario (la lettura della scena era giusta: la sua dalla sua parte).
+La sua carta entrava nella mia mano e la mia passava a lui: le due giocate registrate al giocatore
+sbagliato, non sicure. Il danno non si ferma lì: finché la carta in più restava nella mia mano la
+posizione era sbagliata, e nel seme 7 `Both(7)` alla presa 8 l'app aspettava la mossa
+dell'avversario quando toccava a me. Alla presa 1 (semi 7 e 8) il consiglio era sbagliato in 14-17
+turni su 19, anche nelle ultime prese.
+
+**Correzione (interruttore `SENZA_AVVIO_DUE_CARTE_MIA_PARTE`).** `my_first_table_card`: se ho aperto
+io e le carte comparse per prime in tavola sono due, comparse insieme, la mia apertura è quella vista
+dalla mia parte del tavolo (mai dalla sua). Con una carta sola, o con le carte comparse una dopo
+l'altra, niente cambia.
+
+**Risultato.**
+- Caso nuovo `late_start_with_both_cards_on_the_table_keeps_each_card_to_its_player` (seme 7
+  `Both(1)`, seme 4 `Both(2)` e `Both(16)`, seme 1 `Both(4)`, seme 5 `Both(7)`, seme 2 `Both(13)`):
+  fallisce con l'interruttore, passa ora.
+- Banco due carte (136, prima = interruttore acceso, stesso binario): seguite 72 → 128
+  (52,9% → 94,1%), giocate viste giuste 3016 → 3072 su 3128 (96,4% → 98,2%); avvio alla presa 1:
+  consigli sbagliati 31 → 0 su 152 turni, a mazzo finito 4 → 0. 56 righe migliorano, nessuna
+  peggiora. Gli 8 avvii rimasti sono tutti `Both(17)`: nel banco, a presa 17 chiusa, il mazzo e la
+  briscola sono già spariti (la pescata è fatta subito), quindi è l'avvio a mazzo finito.
+- Banco avvio semi 1-8 (prima = 0.7.0.17): seguite 125 → 144 su 168 (74,4% → 85,7%), giocate viste
+  giuste 3485 → 3504 su 3640 (95,7% → 96,3%), sicure sbagliate 0, consigli sbagliati a mazzo finito
+  0. I consigli sbagliati prima del mazzo finito salgono 1184 → 1200 su 1680: sono i turni che prima
+  non si contavano perché l'app era al passo sbagliato (aspettava l'avversario), e ora che il passo è
+  giusto contano come gli altri turni dopo un avvio tardivo (l'app non può sapere quante prese
+  mancano).
+- Banco prima presa semi 1-40: identico (80/80 intatte). Banco rivincite semi 1-4 e banco finestra
+  semi 1-4: vedi PR.
+- Confronto dei 61 casi in locale contro la 0.7.0.17 costruita da main: vedi PR.
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Avvio a mazzo già finito (24 avvii su 168, più i `Both(17)`): la briscola non si vede mai e l'app
+  resta in `Trump`, senza seguire le giocate finché non la si scrive. Idee: seguire intanto le
+  giocate con la briscola ignota e ricalcolare chi vince le prese appena la si scrive; dedurre il
+  seme quando una carta più bassa di un altro seme vince la presa.
+- Prima del mazzo finito il consiglio dopo un avvio tardivo non sa quante prese mancano (1200 turni
+  su 1680): segnalarlo all'utente o contare le prese dal mazzo (la sagoma del mazzo che si accorcia).
+- Finestra: presa nascosta vinta da me (numero di presa indietro di uno fino al mazzo finito).
+- Lettura: filtri di colore insieme al JPEG, carte piccole sul legno.
+- Lag nel finale (`18:ReplyAndDraw`, `19:Reply`) non prima di un ciclo su un altro tema.

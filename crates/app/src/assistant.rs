@@ -5741,7 +5741,7 @@ impl Sightings {
     fn next_draw(&self, pos: &Position) -> Option<(Card, bool)> {
         let allowed = pos.allowed();
         let opening = pos.tricks == 0 && pos.first == Some(ME) && pos.table.is_none();
-        let lead = if opening { self.first_table_card(pos) } else { None };
+        let lead = if opening { self.my_first_table_card(pos) } else { None };
         let phantom = |c: Card| self.phantoms.get(c as usize).is_some_and(|&n| n >= 2);
         // Alla distribuzione iniziale una carta vista in mano solo prima che arrivassero le altre,
         // che non si vede più e non è mai comparsa in tavola, era una lettura falsa (per esempio un
@@ -5831,6 +5831,28 @@ impl Sightings {
     }
 
     /// La prima carta comparsa in tavola fra quelle non ancora giocate (anche letta male).
+    /// La mia apertura della prima presa vista, se ho aperto io: la prima carta comparsa in tavola.
+    /// Se le due carte sono comparse insieme (l'app ha cominciato a guardare con la presa già
+    /// giocata, o il lag ha nascosto l'apertura), l'ordine non dice niente: la mia è quella dalla
+    /// mia parte del tavolo, non quella letta con più margine, che può essere dell'avversario.
+    fn my_first_table_card(&self, pos: &Position) -> Option<Card> {
+        let lead = self.first_table_card(pos)?;
+        if switched_off("SENZA_AVVIO_DUE_CARTE_MIA_PARTE") {
+            return Some(lead);
+        }
+        let at = self.table[lead as usize].first;
+        let mine = |c: Card| self.my_side[c as usize].count > 0 && self.their_side[c as usize].count == 0;
+        let together: Vec<Card> = (0..40u8)
+            .filter(|&c| Some(c) != pos.trump_card && self.glimpsed(c) && !pos.played.contains(c) && self.table[c as usize].first == at)
+            .collect();
+        if together.len() == 2 && !mine(lead) {
+            if let Some(&other) = together.iter().find(|&&c| c != lead && mine(c)) {
+                return Some(other);
+            }
+        }
+        Some(lead)
+    }
+
     fn first_table_card(&self, pos: &Position) -> Option<Card> {
         (0..40u8).filter(|&c| Some(c) != pos.trump_card && self.glimpsed(c) && !pos.played.contains(c)).min_by_key(
             |&c| (self.table[c as usize].first, std::cmp::Reverse((self.table[c as usize].margin * 10.0) as i32)),
@@ -6288,6 +6310,9 @@ mod first_trick_tests;
 
 #[cfg(test)]
 mod late_start_tests;
+
+#[cfg(test)]
+mod late_start_both_tests;
 
 #[cfg(test)]
 mod endgame_lag_tests;

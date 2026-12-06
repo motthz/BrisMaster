@@ -904,3 +904,75 @@ l'avversario che apre quando toccava a me, e il mazzo finito.
 - Banco del sito: distribuzione animata, carta dell'avversario che arriva girata, tavoli con il
   mazzo in altri posti.
 - Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.
+
+## Ciclo 17 — 2026-12-06 00:00 — esplorazione (colori dello schermo: luce notturna, HDR, luminosità)
+
+**PR aperte all'inizio.** La #112 (0.7.0.15) aveva il controllo `test` fallito su
+`vision::tests::placement_requires_matching_fresh_frame_and_healthy_capture`, un test che dipende
+dai tempi (`now` preso prima di creare il lettore, che segna la sua ora dopo): niente a che fare
+con la PR. Rilanciato il job fallito: verde, e l'auto-merge l'ha unita (release 0.7.0.15).
+
+**Perché questo tema.** Il ciclo 16 era sulla finestra coperta, il 15 sui movimenti del sito, il
+14 sull'avvio tardivo, il 13 di nuovo sulla finestra, il 12 sul lag. Gli errori di lettura delle
+carte non erano più stati guardati dal ciclo 1 (compressione e zoom). Una cosa che succede davvero
+a chi gioca la sera e che nessun banco misurava: i filtri di colore che il sistema mette su tutto
+lo schermo. La luce notturna di Windows (e f.lux, Night Shift) toglie blu e un po' di verde; con
+Windows in HDR i siti normali appaiono slavati (neri grigi, bianchi non pieni, colori smorti);
+luminosità e gamma cambiano da monitor a monitor. Chi fa visione su schermi diversi di solito
+bilancia il bianco sulle zone chiare poco colorate (come fa già `Paper::of`) o allarga
+l'istogramma (`exposure::recover`): il dubbio era se reggono anche quando il tavolo stesso
+diventa poco colorato.
+
+**Banco nuovo.** `banco_colore_schermo` (`vision/display_color_tests.rs`, ignorato): 12 filtri
+su tutto lo schermo (originale; luce notturna forza 25, 50, 75, 100; schermo freddo 9300K; HDR
+`38 + 190·v^0,85`; scuro; chiaro; smorto con il 55% della saturazione; luce notturna 50 + HDR;
+luce notturna 75 + scuro), 4 tavoli (panno, legno, mare, carte piccole con le scritte del sito),
+2 stili di carte, 4 distribuzioni: 2304 carte (mano, tavola e briscola). Variabili `BRIS_COLORE`,
+`BRIS_COLORE_ASPETTO`, `BRIS_COLORE_VERBOSO=1`, `BRIS_COLORE_SALVA=dir`. Circa 10 minuti.
+
+**Misura della 0.7.0.15.** 2287/2304 giuste e sicure (99,3%), 0 sbagliate, 17 perse. Luce notturna
+a tutte le forze, schermo freddo, HDR, scuro e chiaro: tutto giusto (i margini scendono, per
+esempio 7,1 → 5,8, ma restano larghi). Le 17 perse sono tutte la briscola sotto il mazzo: 8 su 8
+sul legno con lo schermo smorto, 8 su 8 sul legno con luce notturna + HDR, 1 con le carte piccole
+con luce notturna + HDR. Danno vero: senza briscola l'app chiede di scriverla a mano a inizio
+partita.
+
+**Causa (`prove_una_per_una` con `TEMPI=1`).** Con i colori smorti il legno chiaro diventa grigio
+chiaro e passa per carta in `Paper::is` (saturazione sotto la soglia, più chiaro di 190): il 42-64%
+dello schermo è "carta" (5% sullo schermo originale). La prova 0 (bianco solito) trova la mano e
+le carte in tavola, che hanno la cornice, ma la parte scoperta della briscola sotto il mazzo si
+fonde col tavolo. Trova 5 carte (almeno 3) e quindi le altre prove non partono. Il bianco severo
+(prova 4) o quello più scuro (prova 1) la trovano, intera e riconosciuta bene.
+
+**Soluzioni provate.**
+1. Bianco severo per la briscola appena manca, sempre: guarisce 15 casi su 17, ma su un sito con
+   la briscola dritta (nessuna carta di traverso, il mazzo c'è) farebbe tre prove in più a ogni
+   lettura, circa 300 ms l'una su questa macchina. Scartata così com'era.
+2. Limitata ai tavoli che sembrano carta (almeno il 25% dello schermo): restava fuori il caso con
+   le carte piccole (18%, le scritte del sito sono bianche anche sullo schermo originale, 17%).
+3. Scelta: `trump_from_strict_white` (interruttore `BRIS_SENZA_BRISCOLA_SCHERMO_SMORTO`): se
+   almeno un ottavo dello schermo passa per carta, nessuna carta trovata è di traverso e c'è un
+   mazzo coperto (un dorso grande come una carta più in basso della riga dei dorsi
+   dell'avversario), si riprovano il bianco severo, quello appena meno severo e quello più scuro;
+   si prende solo una carta di traverso della misura giusta, con punteggio almeno 0,7, attaccata
+   al mazzo e lontana dalle carte già trovate. Se nessuna prova la trova, si riprova solo dopo 8
+   letture (`TRUMP_RETRY_EVERY`), così i siti con la briscola dritta non rallentano. Sugli schermi
+   originali la briscola si trova già con la prova 0 e la funzione non fa niente.
+
+**Risultato.**
+- Caso nuovo `trump_under_the_deck_is_read_on_a_washed_out_wood_table` (smorto e luce notturna +
+  HDR, legno e carte piccole, 2 stili, 4 distribuzioni): fallisce con l'interruttore, passa ora.
+- Banco colore: 2287 → 2304 su 2304 (99,3% → 100%); briscola con i due filtri 47 → 64 su 64
+  (73,4% → 100%), sul legno 0 → 16 su 16. Nessuna riga peggiora.
+- Confronto dei 61 casi in locale (`run_recognition_matrix.py` + `check_recognition_matrix.py`)
+  contro la 0.7.0.15 costruita da main: vedi PR.
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Lettura: il banco colore regge, ma i margini scendono parecchio con i colori smorti (fino a 2,1
+  sulla briscola). Allargarlo alle carte piccole su legno (`legno-piccole` della matrice) con i
+  filtri, e allo schermo smorto insieme al JPEG (streaming in HDR).
+- Finestra: con la presa nascosta vinta da me il numero di presa resta indietro di uno fino al
+  mazzo finito (ciclo 16).
+- Avvio: a mazzo già finito (24 partite su 168) e con le due carte in tavola (19).
+- Banco del sito: distribuzione animata, carta dell'avversario che arriva girata.
+- Lag nel finale `ReplyAndDraw` (22 casi) quando tocca di nuovo al lag.

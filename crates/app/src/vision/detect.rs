@@ -1978,6 +1978,7 @@ pub fn forget_reading_state() {
     FIXTURES.with(|f| f.borrow_mut().clear());
     PREV_CARDS.with(|p| p.borrow_mut().clear());
     PREFER_STRICT.with(|p| p.set(0));
+    TRUMP_RETRY_PAUSE.with(|p| p.set(0));
     super::reference::forget_style();
     super::forget_focus();
 }
@@ -2061,6 +2062,65 @@ fn no_unknown() -> bool {
     NO_UNKNOWN.with(|n| n.get())
 }
 
+/// La briscola sotto il mazzo che la prova scelta non trova. Con lo schermo smorto (Windows in
+/// HDR, colori abbassati, luce notturna con HDR) il legno chiaro del tavolo diventa poco colorato
+/// quasi come la carta: col bianco solito la parte scoperta della briscola si attacca al tavolo e
+/// sparisce, mentre la mano e le carte in tavola, con la loro cornice, si trovano lo stesso. Il
+/// bianco severo la stacca dal tavolo. Si riprova solo se il bianco solito prende per carta almeno
+/// un ottavo dello schermo (il tavolo o le scritte del sito, non solo poche carte), nessuna carta trovata è di traverso e
+/// c'è un mazzo coperto (un dorso grande come una carta, fuori dalla riga dei dorsi
+/// dell'avversario), e si prende solo una carta di traverso riconosciuta bene, attaccata al mazzo e
+/// lontana dalle carte già trovate. Le prove in più costano: se non trovano niente (un sito con la
+/// briscola dritta, o di traverso altrove) si riprova solo dopo `TRUMP_RETRY_EVERY` letture.
+fn trump_from_strict_white(a: &mut Analysis, k: usize, pale_table: bool, run: &dyn Fn(usize) -> Option<Analysis>) {
+    if off("BRIS_SENZA_BRISCOLA_SCHERMO_SMORTO") || !pale_table || a.card_l <= 0.0 || a.cards.iter().any(|c| c.rect.landscape()) {
+        return;
+    }
+    let l = a.card_l;
+    let backs: Vec<&Blob> =
+        a.blobs.iter().filter(|b| b.white <= 0.3 && (0.8..1.2).contains(&(b.rect.long() / l))).collect();
+    let top_row = backs.iter().map(|b| b.rect.cy).fold(f32::MAX, f32::min);
+    let decks: Vec<&&Blob> = backs.iter().filter(|b| b.rect.cy - top_row > l).collect();
+    if decks.is_empty() {
+        return;
+    }
+    if TRUMP_RETRY_PAUSE.with(|p| p.replace(p.get().saturating_sub(1))) > 0 {
+        return;
+    }
+    let w = a.cards.iter().map(|c| c.rect.short()).fold(0.0f32, f32::max).max(0.5 * l);
+    // Il bianco severo, poi quello appena meno severo, poi il bianco più scuro: il primo che trova
+    // la briscola attaccata al mazzo.
+    for k in [4, 5, 1].into_iter().filter(|&other| other != k) {
+        let steady = STEADY.with(|s| s.get());
+        let other = run(k);
+        STEADY.with(|s| s.set(steady));
+        let Some(other) = other else { continue };
+        if std::env::var_os("TEMPI").is_some() {
+            eprintln!("    briscola dalla prova {k}: {}", other.cards.iter().filter(|f| f.rect.landscape()).map(|f| format!("{:.0},{:.0}={:.2}", f.rect.cx, f.rect.cy, f.score)).collect::<Vec<_>>().join(" "));
+        }
+        let trump = other
+            .cards
+            .into_iter()
+            .filter(|f| f.rect.landscape() && f.score >= 0.7 && (f.rect.long() / l - 1.0).abs() < 0.15)
+            .filter(|f| decks.iter().any(|d| d.rect.dist(&f.rect) < l))
+            .filter(|f| a.cards.iter().all(|c| c.rect.dist(&f.rect) > 0.75 * w))
+            .max_by(|x, y| x.score.total_cmp(&y.score));
+        if let Some(t) = trump {
+            a.cards.push(t);
+            return;
+        }
+    }
+    TRUMP_RETRY_PAUSE.with(|p| p.set(TRUMP_RETRY_EVERY));
+}
+
+const TRUMP_RETRY_EVERY: u32 = 8;
+
+thread_local! {
+    /// Letture che mancano prima di ricercare la briscola col bianco severo (vedi
+    /// `trump_from_strict_white`).
+    static TRUMP_RETRY_PAUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn analyze_once(img: &Img, small: bool, briscola_contours: bool) -> Analysis {
     // Schermo senza colori: quasi nessun punto colorato.
     let (mut n, mut tinted) = (0usize, 0usize);
@@ -2076,7 +2136,9 @@ fn analyze_once(img: &Img, small: bool, briscola_contours: bool) -> Analysis {
     const TRIES: usize = 7;
     let darker = std::cell::OnceCell::new();
     let paper = Paper::of(img);
-    let white_background = img.px.iter().step_by(7).filter(|&&p| paper.is(p)).count() * 100 > n.max(1) * 55;
+    let paper_count = img.px.iter().step_by(7).filter(|&&p| paper.is(p)).count();
+    let white_background = paper_count * 100 > n.max(1) * 55;
+    let pale_table = paper_count * 100 >= n.max(1) * 12;
     let run = |k: usize| -> Option<Analysis> {
         match k {
             0 => Some(analyze_shaped(img, &paper, card_shaped, small)),
@@ -2145,6 +2207,7 @@ fn analyze_once(img: &Img, small: bool, briscola_contours: bool) -> Analysis {
         }
     }
     let (k, mut a) = best.expect("almeno una prova");
+    trump_from_strict_white(&mut a, k, pale_table, &run);
     // Le carte che le prove coi bianchi non trovano (figure con la cornice sottile, carte su un
     // tavolo chiaro, mazzi mai visti): si cercano dai contorni, rettangoli della misura delle carte
     // già trovate con tutti e quattro i lati netti.

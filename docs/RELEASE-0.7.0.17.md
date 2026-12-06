@@ -16,6 +16,8 @@ Banco dei lag nelle ultime prese (prese 17-20, 16 partite, 640 casi):
 - Giocate registrate giuste: 25500 su 25600 (99,61%) → 25539 su 25600 (99,76%); sicure ma sbagliate 19 → 7.
 - Nessuna partita peggiora.
 
+Banco dei lag in qualunque presa: partite intatte 778 su 800 → 780 su 800, nessuna peggiora. Finestra coperta e app avviata tardi: identici.
+
 Confronto del riconoscimento sui 61 casi: nessun peggioramento.
 
 ## Installazione

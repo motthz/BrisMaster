@@ -1044,3 +1044,21 @@ finito: banco finestra identico riga per riga alla 0.7.0.16, banco finale uguale
   con giocate e punti giusti 3 → 16 su 16 (6 restano non intatte per un turno di consiglio vecchio,
   quello che cade dentro il lag, come nei casi del ciclo 7). Migliorano anche 4 righe
   `18:ReplyAndDraw` (semi 6, 7, 15, 16). Nessuna riga peggiora.
+- Banco dei lag semi 1-4 (prima = 0.7.0.16): intatte 778 → 780 su 800, giocate giuste 31970 →
+  31978, sicure sbagliate 5 → 3; migliorano solo righe `19:ReplyAndDraw`, nessuna peggiora. Banco
+  finestra semi 1-4 (186/220 seguite, 8417/8480 giocate viste giuste) identico riga per riga; banco
+  avvio semi 1-8 (125/168, 3485/3640, 0 sicure sbagliate, 1184/1680) identico nei totali. Il banco
+  del sito e il banco colore non hanno pause nelle letture: le regole nuove non scattano.
+- Confronto dei 61 casi in locale (`run_recognition_matrix.py` + `check_recognition_matrix.py`)
+  contro la 0.7.0.16 costruita da main: 0 regressioni.
+
+**Cosa resta (prossimi cicli, temi vari).**
+- Lag nel finale (29 casi nel banco finale): `18:ReplyAndDraw` (5: con tre carte a testa la mano
+  non dice quale delle mie carte era la risposta), `19:Reply` con l'app ferma a 18 prese (semi 8,
+  9, 11, 15, schermo fermo e catture saltate: c'era già prima), `17:ReplyAndDraw` (semi 4, 6, 7).
+  Non prima di un ciclo su un altro tema.
+- La pausa delle letture potrebbe servire anche prima del mazzo finito, ma lì il banco finestra
+  peggiora se si tocca la media: va studiato su un banco con le catture saltate a metà partita.
+- Altri temi (prossimo ciclo, esplorazione): avvio a mazzo già finito (24 partite su 168) o con le
+  due carte in tavola (19); finestra coperta con la presa nascosta vinta da me (numero di presa
+  indietro di uno fino al mazzo finito); filtri di colore insieme al JPEG e carte piccole sul legno.
